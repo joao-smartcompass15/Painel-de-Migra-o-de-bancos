@@ -1,0 +1,6 @@
+{
+  "name": "painel-migracao",
+  "version": "0.1.0",
+  "description": "Liga, consulta e desliga em segundo plano o painel de migração de dados (Postgres → Postgres) de qualquer serviço Azimute. Roda na pasta do serviço.",
+  "author": { "name": "Smart Compass" }
+}

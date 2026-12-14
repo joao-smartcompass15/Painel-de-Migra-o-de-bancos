@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Painel de migração</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg:#070b12; --bg2:#0c1220; --card:rgba(18,26,43,.72); --bd:rgba(120,150,200,.16);
+    --fg:#e8eefc; --mut:#8a98b5; --ciano:#22d3ee; --violeta:#a78bfa; --ok:#34d399; --av:#fbbf24; --er:#fb7185;
+    --glow:0 0 24px rgba(34,211,238,.25);
+  }
+  * { box-sizing:border-box; }
+  html { color-scheme: dark; }
+  body {
+    margin:0; color:var(--fg); font:14px/1.5 system-ui,"Segoe UI",sans-serif; min-height:100vh;
+    background:
+      radial-gradient(900px 500px at 12% -10%, rgba(34,211,238,.10), transparent 60%),
+      radial-gradient(800px 500px at 100% 0%, rgba(167,139,250,.12), transparent 60%),
+      linear-gradient(180deg,var(--bg),var(--bg2));
+    background-attachment:fixed;
+  }
+  main { max-width:1180px; margin:0 auto; padding:28px 18px 80px; }
+  h1 { font-size:22px; margin:0; letter-spacing:-.01em; }
+  h1 span { background:linear-gradient(90deg,var(--ciano),var(--violeta)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .sub { color:var(--mut); margin:4px 0 22px; }
+  h2 { font-size:12px; margin:0 0 12px; text-transform:uppercase; letter-spacing:.09em; color:var(--mut); font-weight:600; }
+  .card {
+    background:var(--card); border:1px solid var(--bd); border-radius:16px; padding:18px; margin-bottom:16px;
+    backdrop-filter: blur(8px); animation: entra .5s ease both;
+  }
+  @keyframes entra { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+
+  /* Fluxo origem -> destino */
+  .fluxo { display:grid; grid-template-columns:1fr minmax(120px,220px) 1fr; align-items:center; gap:10px; }
+  .no { border:1px solid var(--bd); border-radius:14px; padding:14px 16px; background:rgba(255,255,255,.02); position:relative; overflow:hidden; }
+  .no b { display:block; font-size:11px; color:var(--mut); letter-spacing:.07em; text-transform:uppercase; font-weight:600; }
+  .no code { font-size:13px; word-break:break-all; }
+  .no .tg { font-size:11px; margin-top:6px; display:inline-block; padding:1px 8px; border-radius:99px; border:1px solid var(--bd); color:var(--mut); }
+  .no.alvo { box-shadow:inset 0 0 0 1px rgba(167,139,250,.25); }
+  .no.alvo.ativo { animation: pulsa 2.8s ease-in-out infinite; }
+  @keyframes pulsa { 0%,100% { box-shadow:inset 0 0 0 1px rgba(167,139,250,.35); } 50% { box-shadow:inset 0 0 0 1px rgba(167,139,250,.6), 0 0 14px rgba(167,139,250,.18); } }
+  .cano { position:relative; height:34px; }
+  .cano::before { content:""; position:absolute; left:0; right:0; top:50%; height:2px; background:linear-gradient(90deg,var(--ciano),var(--violeta)); opacity:.35; transform:translateY(-50%); border-radius:2px; }
+  .cano i { position:absolute; top:50%; left:0; width:8px; height:8px; margin-top:-4px; border-radius:50%; background:var(--ciano); box-shadow:0 0 12px var(--ciano); opacity:0; }
+  .cano.rodando i { animation: viaja 1.6s linear infinite; }
+  .cano.rodando i:nth-child(2) { animation-delay:.4s; } .cano.rodando i:nth-child(3) { animation-delay:.8s; } .cano.rodando i:nth-child(4) { animation-delay:1.2s; }
+  @keyframes viaja { 0% { left:0; opacity:0; } 12% { opacity:1; } 88% { opacity:1; } 100% { left:calc(100% - 8px); opacity:0; } }
+  .cano::after { content:"somente leitura → recebe a cópia"; position:absolute; left:0; right:0; bottom:-10px; text-align:center; font-size:10px; color:var(--mut); }
+
+  /* KPIs */
+  .kpis { display:grid; grid-template-columns:220px repeat(3,1fr); gap:14px; align-items:stretch; }
+  .kpi { border:1px solid var(--bd); border-radius:14px; padding:14px 16px; background:rgba(255,255,255,.02); }
+  .kpi b { display:block; font-size:11px; color:var(--mut); letter-spacing:.07em; text-transform:uppercase; font-weight:600; }
+  .kpi .n { font-size:30px; font-weight:700; letter-spacing:-.02em; font-variant-numeric:tabular-nums; margin-top:4px; }
+  .kpi small { color:var(--mut); }
+  .anel { display:flex; align-items:center; justify-content:center; position:relative; }
+  .anel svg { width:150px; height:150px; transform:rotate(-90deg); }
+  .anel circle { fill:none; stroke-width:11; }
+  .anel .trilho { stroke:rgba(255,255,255,.07); }
+  .anel .valor { stroke:url(#grad); stroke-linecap:round; transition:stroke-dashoffset .9s cubic-bezier(.2,.8,.2,1); filter:drop-shadow(0 0 8px rgba(34,211,238,.45)); }
+  .anel .centro { position:absolute; text-align:center; }
+  .anel .centro .pc { font-size:30px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .anel .centro small { color:var(--mut); font-size:11px; letter-spacing:.07em; text-transform:uppercase; }
+
+  /* Controles */
+  .barra { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  select, input, button { font:inherit; color:var(--fg); background:rgba(255,255,255,.04); border:1px solid var(--bd); border-radius:10px; padding:8px 12px; outline:none; }
+  select { min-width:260px; } input { width:96px; }
+  select:focus, input:focus { border-color:var(--ciano); box-shadow:0 0 0 3px rgba(34,211,238,.15); }
+  label { color:var(--mut); display:flex; gap:8px; align-items:center; }
+  button { cursor:pointer; transition:transform .12s, box-shadow .2s, background .2s, border-color .2s; }
+  button:hover:not(:disabled) { transform:translateY(-1px); border-color:var(--ciano); }
+  button:active:not(:disabled) { transform:translateY(0); }
+  button:disabled { opacity:.35; cursor:not-allowed; }
+  button.pri { background:linear-gradient(90deg,#0891b2,#7c3aed); border-color:transparent; font-weight:600; box-shadow:var(--glow); }
+  button.pri:hover:not(:disabled) { box-shadow:0 0 30px rgba(124,58,237,.45); }
+  .diag { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .diag .lado { border:1px solid var(--bd); border-radius:14px; padding:14px 16px; background:rgba(255,255,255,.02); }
+  .diag h3 { margin:0 0 8px; font-size:13px; }
+  .diag ul { margin:6px 0 0; padding-left:18px; } .diag li { margin:2px 0; font-size:12px; }
+  .diag .linha1 { font-size:12px; color:var(--mut); margin-bottom:6px; word-break:break-all; }
+  @media (max-width:900px) { .diag { grid-template-columns:1fr; } }
+  .nota { font-size:12px; color:var(--mut); margin-top:12px; }
+  #msg { font-size:13px; }
+
+  /* Tabela */
+  table { width:100%; border-collapse:separate; border-spacing:0 6px; }
+  th { font-size:11px; color:var(--mut); font-weight:600; letter-spacing:.07em; text-transform:uppercase; padding:0 12px 4px; text-align:right; }
+  th:first-child, td:first-child, th:nth-child(2) { text-align:left; }
+  td { padding:11px 12px; background:rgba(255,255,255,.025); text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  td:first-child { border-radius:12px 0 0 12px; }
+  td.nome { font-weight:600; text-align:left; }
+  td:last-child { border-radius:0 12px 12px 0; }
+  tr.linha { transition:transform .2s; }
+  tbody.entrada tr.linha { animation: entra .45s ease both; } /* só na primeira vez que a tabela aparece */
+  .cab { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+  .aviso { border:1px solid rgba(251,191,36,.45); background:rgba(251,191,36,.07); color:var(--av); border-radius:12px; padding:10px 14px; margin-bottom:10px; font-size:13px; }
+  .aviso.ok { border-color:rgba(52,211,153,.45); background:rgba(52,211,153,.07); color:var(--ok); }
+  .aviso.er { border-color:rgba(251,113,133,.5); background:rgba(251,113,133,.08); color:var(--er); }
+  .conf-item { border:1px solid var(--bd); border-radius:12px; padding:12px 14px; margin-bottom:8px; background:rgba(255,255,255,.02); }
+  .conf-item .topo { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .conf-item .topo b { min-width:230px; }
+  .conf-item .nums { color:var(--mut); font-size:12px; font-variant-numeric:tabular-nums; }
+  .conf-item .trilhob { margin:8px 0 4px; }
+  .conf-item .det2 { font-size:12px; color:var(--mut); margin-top:4px; word-break:break-all; }
+  button.perigo { border-color:rgba(251,113,133,.6); color:var(--er); }
+  button.refresh .giro { display:inline-block; }
+  button.refresh.lendo .giro { animation: gira .8s linear infinite; }
+  tr.linha:hover td { background:rgba(255,255,255,.05); }
+  tr.copiando td { background:rgba(34,211,238,.06); }
+  tr.copiando td:first-child { box-shadow:inset 3px 0 0 var(--ciano); }
+  tr.piscou td { animation: piscou 1.2s ease 1; }
+  @keyframes piscou { 0% { background:rgba(52,211,153,.30); } 100% { background:rgba(255,255,255,.025); } }
+  td.prog { min-width:200px; text-align:left; }
+  .trilhob { height:8px; border-radius:99px; background:rgba(255,255,255,.07); overflow:hidden; position:relative; }
+  .trilhob i { position:absolute; inset:0 auto 0 0; width:0; border-radius:99px; background:linear-gradient(90deg,var(--ciano),var(--violeta)); transition:width .8s cubic-bezier(.2,.8,.2,1); }
+  tr.copiando .trilhob i::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent); animation: brilho 1.8s linear infinite; }
+  @keyframes brilho { from { transform:translateX(-100%); } to { transform:translateX(100%); } }
+  .pcl { font-size:11px; color:var(--mut); margin-top:3px; }
+  td.sit { text-align:left; white-space:normal; min-width:230px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; font-size:12px; padding:2px 10px; border-radius:99px; border:1px solid currentColor; }
+  .chip::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+  .chip.copiando::before { animation: ponto 1s ease-in-out infinite; }
+  @keyframes ponto { 50% { transform:scale(1.8); opacity:.4; } }
+  .ok { color:var(--ok); } .av { color:var(--av); } .er { color:var(--er); } .mut { color:var(--mut); } .ci { color:var(--ciano); }
+  .det { font-size:12px; margin-top:4px; color:var(--mut); }
+  td.chk { width:34px; padding-right:0; text-align:left; border-radius:12px 0 0 12px; }
+  td.chk input { width:16px; height:16px; accent-color:#22d3ee; cursor:pointer; }
+  td.chk input:disabled { cursor:not-allowed; opacity:.35; }
+  td.nome { border-radius:0; }
+  .botao-copia { min-width:96px; }
+  .spin { display:inline-block; width:12px; height:12px; border:2px solid rgba(255,255,255,.3); border-top-color:#fff; border-radius:50%; animation: gira .7s linear infinite; vertical-align:-2px; margin-right:6px; }
+  @keyframes gira { to { transform:rotate(360deg); } }
+
+  ul.mig { margin:8px 0 0; padding-left:18px; color:var(--av); }
+  .migs { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .migs span { font-size:12px; padding:3px 10px; border-radius:99px; border:1px solid var(--bd); color:var(--mut); }
+  .migs span.feita { color:var(--ok); border-color:rgba(52,211,153,.4); }
+  .migs span.pend { color:var(--av); border-color:rgba(251,191,36,.5); }
+
+  @media (max-width:900px) { .kpis { grid-template-columns:1fr 1fr; } .anel { grid-column:1/-1; } .fluxo { grid-template-columns:1fr; } .cano { height:24px; } .cano::after { display:none; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <h1><b id="tituloA" style="font-weight:inherit">Migração</b> <span data-t="{origem} → {destino}">origem → destino</span></h1>
+  <p class="sub" data-t="Copia, por {municipio} e tabela, as linhas de {origem} para {destino}. Repetir é seguro: o que já existe é ignorado, e nada é alterado nem apagado.">Copia as linhas da origem para o destino.</p>
+
+  <div class="card">
+    <div class="fluxo">
+      <div class="no"><b data-t="Origem · {origem}">Origem</b><code id="origem">…</code><span class="tg">somente leitura</span></div>
+      <div class="cano" id="cano"><i></i><i></i><i></i><i></i></div>
+      <div class="no alvo" id="alvo"><b data-t="Destino · {destino}">Destino</b><code id="destino">…</code><span class="tg">recebe a cópia</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="kpis">
+      <div class="anel">
+        <svg viewBox="0 0 120 120">
+          <defs><linearGradient id="grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+          <circle class="trilho" cx="60" cy="60" r="50"/>
+          <circle class="valor" id="anel" cx="60" cy="60" r="50" stroke-dasharray="314.16" stroke-dashoffset="314.16"/>
+        </svg>
+        <div class="centro"><div class="pc" id="pc">0%</div><small>migrado</small></div>
+      </div>
+      <div class="kpi"><b data-t="Linhas · {origem}">Linhas · origem</b><div class="n" id="kOrigem">0</div><small>linhas nas tabelas com destino</small></div>
+      <div class="kpi"><b data-t="Linhas · {destino}">Linhas · destino</b><div class="n ci" id="kDestino">0</div><small id="kFalta" data-t="escolha: {municipio}">escolha</small></div>
+      <div class="kpi"><b>Migrations</b><div class="n" id="kMig">–</div><small id="kMigTxt">aplicadas</small></div>
+    </div>
+    <div class="migs" id="migs"></div>
+  </div>
+
+  <div class="card">
+    <div class="barra">
+      <select id="municipio"><option value="" data-t="Escolha: {municipio}…">Escolha…</option></select>
+      <button id="atualizar" class="refresh" title="Relê as contagens dos dois bancos (não interfere numa cópia em andamento)"><span class="giro">↻</span> Atualizar</button>
+      <button id="btnDiag" title="Mostra a que banco o painel se conectou e quais tabelas enxerga">Diagnóstico</button>
+      <label>Limite de linhas por tabela <input id="limite" type="number" min="1" placeholder="tudo" title="Vazio = copia até terminar. Informe um número para copiar só uma amostra."></label>
+      <label title="Começa depois do maior id que o destino já tem, em vez de reler a tabela desde o início. Ao final, as contagens são comparadas e qualquer falta é avisada."><input id="retomar" type="checkbox" checked style="width:auto"> Retomar do último id</label>
+      <button id="sel" class="pri" disabled>Copiar selecionadas (0)</button>
+      <button id="tudo" disabled>Copiar tudo, na ordem</button>
+      <button id="sincronizar" disabled title="Relê as tabelas e leva ao destino as linhas novas e as editadas na origem (UPDATE só do que mudou; nunca apaga)">⟳ Sincronizar alterações</button>
+      <button id="conferir" title="Compara linha a linha o conteúdo dos dois bancos (só leitura)">✔ Conferir conteúdo</button>
+      <button id="cancelar" class="perigo" style="display:none">■ Cancelar cópia</button>
+      <span id="msg" class="mut"></span>
+    </div>
+    <div class="barra" style="margin-top:12px">
+      <label><span data-t="ou id ({municipio})">ou id</span> <input id="tenantManual" placeholder="id (se a lista vier vazia)" style="width:330px"></label>
+    </div>
+    <div id="limites" class="nota"></div>
+  </div>
+
+  <div class="card" id="cardConf" style="display:none">
+    <div class="cab"><h2 style="margin:0">Conferência de conteúdo</h2><button id="btnBaixar" style="display:none">⬇ Baixar relatório</button></div>
+    <div id="confBanner" class="aviso" style="display:none"></div>
+    <div id="confLista"></div>
+    <p class="nota" id="confNota"></p>
+  </div>
+
+  <div class="card" id="cardDiag" style="display:none">
+    <h2>Diagnóstico das conexões</h2>
+    <div id="diag"></div>
+  </div>
+
+  <div class="card">
+    <div class="cab"><h2 data-t="Tabelas com destino em {destino}" style="margin:0">Tabelas com destino</h2><button id="atualizar2" class="refresh"><span class="giro">↻</span> Atualizar tabelas</button></div>
+    <div id="aviso" class="aviso" style="display:none"></div>
+    <table>
+      <thead><tr><th style="width:34px"><input type="checkbox" id="todas" title="Marcar todas as que podem ser copiadas" style="width:auto"></th><th>Tabela</th><th data-t="{origem}">Origem</th><th data-t="{destino}">Destino</th><th>Falta</th><th style="text-align:left">Progresso</th><th style="text-align:left">Situação</th><th></th></tr></thead>
+      <tbody id="linhas"></tbody>
+    </table>
+    <p class="nota" data-t="&quot;Idênticas&quot; = mesma contagem e mesmos ids para o {municipio}. Valor alterado numa linha já copiada não é detectado: a cópia só insere o que falta.">"Idênticas" = mesma contagem e mesmos ids. Valor alterado numa linha já copiada não é detectado: a cópia só insere o que falta.</p>
+  </div>
+
+  <div class="card">
+    <h2 data-t="Ainda sem tabela em {destino} (fase futura)">Ainda sem tabela no destino</h2>
+    <table>
+      <thead><tr><th>Tabela</th><th data-t="{origem}">Origem</th></tr></thead>
+      <tbody id="semdestino"></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+const TOKEN = "__TOKEN__";
+const NL = String.fromCharCode(10);
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => (n ?? 0).toLocaleString("pt-BR");
+let estado = null, job = null, tempo = null, limites = null;
+// Rótulos e regras vindos da configuração do painel (preenchido em iniciar()).
+let P = { titulo: "Migração", rotuloOrigem: "origem", rotuloDestino: "destino", rotuloMunicipio: "município", comandoMigrations: null, raiz: null, padraoMunicipio: "^[0-9a-f-]{36}$" };
+const R = (t) => t.split("{origem}").join(P.rotuloOrigem).split("{destino}").join(P.rotuloDestino).split("{municipio}").join(P.rotuloMunicipio).split("{raiz}").join(P.raiz || "");
+function rotular() {
+  document.title = P.titulo + ": " + P.rotuloOrigem + " → " + P.rotuloDestino;
+  $("tituloA").textContent = P.titulo;
+  document.querySelectorAll("[data-t]").forEach((e) => { e.textContent = R(e.dataset.t); });
+}
+const selecionadas = new Set(); // tabelas marcadas para copiar
+const anteriores = new Map(); // chave -> último número exibido (para animar a contagem)
+
+async function api(caminho, opcoes = {}) {
+  // Teto no navegador também: se o servidor travar, a tela avisa em vez de ficar "lendo" para sempre.
+  const ctl = new AbortController();
+  const corte = setTimeout(() => ctl.abort(), 150000);
+  let r;
+  try {
+    r = await fetch(caminho, { ...opcoes, signal: ctl.signal, headers: { "x-painel-token": TOKEN, "content-type": "application/json" } });
+  } catch (e) {
+    throw new Error(e.name === "AbortError" ? "o painel não respondeu em 150s (veja o Diagnóstico e o terminal)" : "sem resposta do painel: " + e.message);
+  } finally { clearTimeout(corte); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.erro || "falhou (" + r.status + ")");
+  return j;
+}
+function el(tag, texto, cls) { const e = document.createElement(tag); if (texto != null) e.textContent = texto; if (cls) e.className = cls; return e; }
+function msg(t, cls) { const m = $("msg"); m.textContent = t || ""; m.className = cls || "mut"; }
+
+/** Anima um número do valor anterior até o novo. */
+function contar(elem, chave, para, sufixo = "") {
+  const de = anteriores.get(chave) ?? 0;
+  anteriores.set(chave, para);
+  if (de === para || matchMedia("(prefers-reduced-motion: reduce)").matches) { elem.textContent = fmt(para) + sufixo; return; }
+  const t0 = performance.now(), dur = 700;
+  const passo = (agora) => {
+    const k = Math.min(1, (agora - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+    elem.textContent = fmt(Math.round(de + (para - de) * e)) + sufixo;
+    if (k < 1) requestAnimationFrame(passo);
+  };
+  requestAnimationFrame(passo);
+}
+
+function mostrarLimites() {
+  if (!limites) return;
+  $("limites").textContent = "Orçamento de linhas da sessão: " + fmt(limites.sessaoRestante) + " de " + fmt(limites.sessaoTotal) + " · até " + limites.copiasPorHora + " cópias por hora. A cópia continua no servidor mesmo se você fechar esta página; ao voltar, ela reaparece." + (P.raiz ? " Com amostra em " + P.raiz + ", as tabelas filhas copiam só as linhas dos registros já presentes em " + P.rotuloDestino + "." : "");
+}
+
+async function iniciar() {
+  try {
+    const r = await api("/api/municipios");
+    P = { ...P, ...r.painel }; rotular();
+    limites = r.limites; mostrarLimites();
+    $("origem").textContent = r.origem.host + ":" + r.origem.porta + "/" + r.origem.banco;
+    $("destino").textContent = r.destino.host + ":" + r.destino.porta + "/" + r.destino.banco;
+    for (const m of r.municipios) { const o = el("option", m.uf ? m.municipio + "/" + m.uf : m.municipio); o.value = m.id; $("municipio").append(o); }
+    if (r.erroLista) {
+      msg("Não consegui listar (" + P.rotuloMunicipio + "): " + r.erroLista.erro + (r.erroLista.dica ? " (" + r.erroLista.dica + ")" : ""), "er");
+      diagnosticar();
+    } else if (!r.municipios.length) {
+      msg("A origem não devolveu nenhum registro de " + P.rotuloMunicipio + ". Veja o diagnóstico.", "av");
+      diagnosticar();
+    }
+  } catch (e) { msg("Falha ao falar com o painel: " + e.message, "er"); }
+}
+
+const idValido = (t) => new RegExp(P.padraoMunicipio, "i").test(t);
+function tenantEscolhido() {
+  const manual = $("tenantManual").value.trim();
+  return idValido(manual) ? manual : $("municipio").value;
+}
+
+function blocoDiag(d) {
+  const b = el("div", null, "lado");
+  b.append(el("h3", d.lado === "origem" ? "Origem (" + P.rotuloOrigem + ")" : "Destino (" + P.rotuloDestino + ")"));
+  if (!d.conectou) {
+    b.append(el("div", "Não conectou: " + d.erro, "er"));
+    if (d.dica) b.append(el("div", d.dica, "av"));
+    return b;
+  }
+  b.append(el("div", "Conectado ao banco " + d.banco + " como " + d.usuario + " · PostgreSQL " + d.versao + " · search_path: " + d.search_path, "linha1"));
+  if (d.lado === "origem" && d.prefeituras != null) b.append(el("div", "Registros de " + P.rotuloMunicipio + " na origem: " + d.prefeituras, d.prefeituras ? "ok" : "av"));
+  if (d.erroPrefeitura) b.append(el("div", "Não leu a tabela de " + P.rotuloMunicipio + ": " + d.erroPrefeitura + (d.dica ? " (" + d.dica + ")" : ""), "er"));
+  if (d.foraDoPublic && d.foraDoPublic.length) b.append(el("div", "Tabelas fora do schema public (o painel só olha public): " + d.foraDoPublic.join(", "), "av"));
+  if (d.faltando && d.faltando.length) {
+    b.append(el("div", "Não existem neste banco:", "av"));
+    const ul = el("ul"); for (const f of d.faltando) ul.append(el("li", f, "av")); b.append(ul);
+  }
+  const ul = el("ul");
+  for (const t of d.tabelas || []) {
+    const ok = d.lado === "origem" ? t.pode_ler : (t.pode_ler && t.pode_escrever);
+    ul.append(el("li", t.schema + "." + t.tabela + (ok ? "" : d.lado === "origem" ? " · sem permissão de leitura" : " · sem permissão de leitura/escrita"), ok ? "ok" : "er"));
+  }
+  b.append(el("div", "Encontradas:", "mut")); b.append(ul);
+  return b;
+}
+
+async function diagnosticar() {
+  $("cardDiag").style.display = "block";
+  const alvo = $("diag"); alvo.replaceChildren(el("div", "consultando os dois bancos…", "mut"));
+  try {
+    const r = await api("/api/diagnostico");
+    const g = el("div", null, "diag"); g.append(blocoDiag(r.origem)); g.append(blocoDiag(r.destino));
+    alvo.replaceChildren(g);
+  } catch (e) { alvo.replaceChildren(el("div", "Falhou: " + e.message, "er")); }
+}
+
+async function atualizar() {
+  const tenant = tenantEscolhido();
+  if (!tenant) { msg("Escolha: " + P.rotuloMunicipio + " (ou cole o id).", "av"); return; }
+  const t0 = Date.now();
+  document.querySelectorAll("button.refresh").forEach((b) => b.classList.add("lendo"));
+  msg("lendo… 0s");
+  const relogio = setInterval(() => msg("lendo… " + Math.round((Date.now() - t0) / 1000) + "s"), 1000);
+  try { estado = await api("/api/estado?tenant=" + encodeURIComponent(tenant)); msg(""); desenhar(); }
+  catch (e) { msg(e.message, "er"); }
+  finally { clearInterval(relogio); document.querySelectorAll("button.refresh").forEach((b) => b.classList.remove("lendo")); }
+}
+
+function rodando() { return !!(job && job.status === "rodando"); }
+let conf = null, tempoConf = null;
+function conferindo() { return !!(conf && conf.status === "rodando"); }
+
+function situacao(t, item) {
+  if (item && (item.status === "copiando" || item.status === "sincronizando" || item.status === "preparando")) return [item.status, "ci copiando"];
+  if (item && item.status === "parou") return ["falhou", "er"];
+  if (item && item.status === "pulada") return ["pulada", "av"];
+  if (item && item.status === "cancelada") return ["cancelada", "av"];
+  if (!t.existeOrigem) return ["não existe em " + P.rotuloOrigem, "av"];
+  if (!t.existeDestino) return ["migration pendente", "av"];
+  if (t.colunas.faltando.length) return ["destino exige: " + t.colunas.faltando.join(", "), "er"];
+  const falta = t.origem.n - t.destino.n;
+  if (t.idsIguais && t.origem.n === 0) return ["vazia nos dois lados", "mut"];
+  if (t.idsIguais) return [t.idsConferidos ? "idênticas" : "mesma contagem (ids não conferidos)", "ok"];
+  if (falta > 0) return [fmt(falta) + " a copiar", "av"];
+  if (falta < 0) return [P.rotuloDestino + " tem " + fmt(-falta) + " a mais", "av"];
+  return ["ids diferentes", "er"];
+}
+
+function paiPronto(t) {
+  // Pré-checagem: com amostra, o servidor confere o escopo e explica se faltar algo.
+  return pendenciasDoPai(t).length === 0;
+}
+/** Pais que ainda não têm linhas no destino e não estão marcados para ir antes. */
+function pendenciasDoPai(t) {
+  return t.pais.filter((p) => { const x = estado.tabelas.find((y) => y.nome === p); return !(x && x.destino && x.destino.n > 0) && !selecionadas.has(p); });
+}
+
+const linhasDom = new Map(); // tabela -> elementos da linha (criados uma vez, atualizados no lugar)
+let animouEntrada = false;
+
+function def(elemento, texto, cls) {
+  if (elemento.textContent !== texto) elemento.textContent = texto;
+  if (cls !== undefined && elemento.className !== cls) elemento.className = cls;
+}
+
+function criarLinha(t) {
+  const r = { tr: el("tr", null, "linha") };
+  const tdc = el("td", null, "chk"); r.cx = document.createElement("input"); r.cx.type = "checkbox";
+  r.cx.onchange = () => { if (r.cx.checked) selecionadas.add(t.nome); else selecionadas.delete(t.nome); desenhar(); };
+  tdc.append(r.cx);
+  r.tdO = el("td"); r.tdD = el("td", null, "ci"); r.tdF = el("td");
+  const p = el("td", null, "prog"); const tb = el("div", null, "trilhob"); r.bar = document.createElement("i"); tb.append(r.bar);
+  r.pcl = el("div", null, "pcl"); p.append(tb, r.pcl);
+  r.sit = el("td", null, "sit"); r.chip = el("span"); r.det = el("div"); r.aguarda = el("div");
+  r.sit.append(r.chip, r.det, r.aguarda);
+  const a = el("td"); r.btn = el("button", null, "botao-copia"); r.btn.onclick = () => copiar([t.nome]); a.append(r.btn);
+  r.tr.append(tdc, el("td", t.nome, "nome"), r.tdO, r.tdD, r.tdF, p, r.sit, a);
+  return r;
+}
+
+function atualizarLinha(r, t, item) {
+  const copiando = !!item && (item.status === "copiando" || item.status === "sincronizando" || item.status === "preparando");
+  r.tr.classList.toggle("copiando", copiando);
+
+  const copiavel = t.existeOrigem && t.existeDestino && !t.colunas.faltando.length && !t.idsIguais && t.origem.n > 0 && !rodando() && !conferindo();
+  r.cx.checked = selecionadas.has(t.nome) && copiavel; r.cx.disabled = !copiavel;
+  contar(r.tdO, "o:" + t.nome, t.origem ? t.origem.n : 0);
+  contar(r.tdD, "d:" + t.nome, t.destino ? t.destino.n : 0);
+  contar(r.tdF, "f:" + t.nome, t.origem && t.destino ? Math.max(0, t.origem.n - t.destino.n) : 0);
+
+  // Barra: o que já está no destino; durante a cópia, o avanço da cópia em andamento.
+  let frac = t.origem && t.destino ? (t.origem.n === 0 ? (t.destino.n === 0 ? 0 : 1) : Math.min(1, t.destino.n / t.origem.n)) : 0;
+  let rotulo = Math.round(frac * 100) + "% em " + P.rotuloDestino;
+  if (copiando && (item.status === "copiando" || item.status === "sincronizando")) {
+    if (item.limite) {
+      const alvo = Math.max(1, Math.min(item.limite, item.total || item.limite));
+      frac = Math.min(1, item.inseridas / alvo);
+      rotulo = fmt(item.inseridas) + " de " + fmt(alvo) + " inseridas";
+    } else if (item.total) {
+      frac = Math.min(1, item.lidas / item.total);
+      rotulo = fmt(item.lidas) + " de " + fmt(item.total) + " lidas · " + fmt(item.inseridas) + " inseridas";
+    }
+  }
+  r.bar.style.width = (frac * 100) + "%";
+  def(r.pcl, rotulo);
+
+  const [txt, cls] = situacao(t, item);
+  def(r.chip, txt, "chip " + cls);
+  let d = "";
+  if (item && item.status !== "na fila") {
+    d = item.status + (item.erro ? ": " + item.erro : "") + " · " + fmt(item.inseridas) + " inseridas, " + (item.atualizadas ? fmt(item.atualizadas) + " atualizadas, " : "") + fmt(item.jaExistiam) + " já existiam" + (item.limite ? " · limite " + fmt(item.limite) : "");
+    if (item.detalhe) d += " · " + item.detalhe;
+  }
+  def(r.det, d, "det" + (item && item.erro ? " er" : item && item.detalhe ? " av" : ""));
+  const pend = pendenciasDoPai(t);
+  def(r.aguarda, copiavel && pend.length ? "aguarda: " + pend.join(", ") + " (copie antes ou marque junto)" : "", "det av");
+
+  const pode = copiavel && paiPronto(t);
+  r.btn.disabled = !pode;
+  r.btn.title = pode ? "" : (t.idsIguais ? "nada a copiar" : "pai sem linhas, tabela ausente ou cópia em andamento");
+  if (copiando) {
+    if (!r.btn.querySelector(".spin")) r.btn.replaceChildren(el("span", null, "spin"), document.createTextNode("copiando"));
+  } else if (r.btn.textContent !== "Copiar") r.btn.replaceChildren(document.createTextNode("Copiar"));
+  return copiavel;
+}
+
+function desenhar() {
+  // KPIs e anel
+  const comDestino = estado.tabelas.filter((t) => t.origem && t.destino);
+  const so = comDestino.reduce((a, t) => a + t.origem.n, 0);
+  const sd = comDestino.reduce((a, t) => a + Math.min(t.destino.n, t.origem.n), 0);
+  const pc = so === 0 ? 0 : Math.round((sd / so) * 100);
+  contar($("kOrigem"), "kOrigem", so);
+  contar($("kDestino"), "kDestino", comDestino.reduce((a, t) => a + t.destino.n, 0));
+  def($("kFalta"), so - sd > 0 ? fmt(so - sd) + " linhas ainda a copiar" : (so > 0 ? "tudo copiado" : "sem dados na origem"));
+  contar($("pc"), "pc", pc, "%");
+  $("anel").style.strokeDashoffset = String(314.16 * (1 - pc / 100));
+
+  // Migrations
+  const m = estado.migrations;
+  const comMig = m.ativo !== false;
+  $("kMig").parentElement.style.display = comMig ? "" : "none";
+  $("migs").style.display = comMig ? "" : "none";
+  if (!comMig) { m.aplicadas = []; m.arquivos = []; m.pendentes = []; }
+  def($("kMig"), m.aplicadas.length + "/" + m.arquivos.length, "n " + (m.pendentes.length ? "av" : "ok"));
+  def($("kMigTxt"), m.pendentes.length ? "pendentes" + (P.comandoMigrations ? ": rode " + P.comandoMigrations : "") : "todas aplicadas");
+  const chaveMig = m.arquivos.join("|") + "#" + m.aplicadas.join("|");
+  if ($("migs").dataset.k !== chaveMig) {
+    $("migs").dataset.k = chaveMig;
+    const chips = $("migs"); chips.replaceChildren();
+    for (const a of m.arquivos) chips.append(el("span", a, m.aplicadas.includes(a) ? "feita" : "pend"));
+  }
+
+  // Fluxo e botões de cópia
+  $("cano").classList.toggle("rodando", rodando());
+  $("alvo").classList.toggle("ativo", rodando());
+  const ocupado = rodando() || conferindo();
+  const cancelando = (rodando() && job.cancelar) || (conferindo() && conf.cancelar);
+  $("cancelar").style.display = ocupado ? "" : "none";
+  $("cancelar").disabled = !!cancelando;
+  $("cancelar").textContent = cancelando ? "cancelando…" : (conferindo() ? "■ Cancelar conferência" : "■ Cancelar cópia");
+  $("conferir").disabled = ocupado;
+
+  // Tabelas: cria as linhas uma vez; depois só atualiza (nada de reconstruir a cada tique)
+  const corpo = $("linhas");
+  const nomes = estado.tabelas.map((t) => t.nome).join("|");
+  if (corpo.dataset.nomes !== nomes) {
+    corpo.dataset.nomes = nomes; corpo.replaceChildren(); linhasDom.clear();
+    if (!animouEntrada) { corpo.classList.add("entrada"); animouEntrada = true; } else corpo.classList.remove("entrada");
+    estado.tabelas.forEach((t, idx) => { const r = criarLinha(t); r.tr.style.animationDelay = (idx * 40) + "ms"; linhasDom.set(t.nome, r); corpo.append(r.tr); });
+  }
+  let temAlgo = false;
+  for (const t of estado.tabelas) {
+    const item = job && job.tabelas.find((x) => x.nome === t.nome);
+    atualizarLinha(linhasDom.get(t.nome), t, item);
+    if (t.existeOrigem && t.existeDestino && !t.idsIguais && t.origem.n > 0) temAlgo = true;
+  }
+  // Seleção válida: só o que ainda pode ser copiado.
+  for (const n of [...selecionadas]) { const t = estado.tabelas.find((x) => x.nome === n); if (!t || !(t.existeOrigem && t.existeDestino && !t.idsIguais && t.origem.n > 0)) selecionadas.delete(n); }
+  def($("sel"), "Copiar selecionadas (" + selecionadas.size + ")");
+  $("sel").disabled = selecionadas.size === 0 || rodando() || conferindo() || estado.tabelas.some((t) => selecionadas.has(t.nome) && pendenciasDoPai(t).length);
+  $("tudo").disabled = !temAlgo || rodando() || conferindo();
+  $("sincronizar").disabled = !estado.tabelas.some((t) => t.existeOrigem && t.existeDestino && t.origem.n > 0 && !t.colunas.faltando.length) || rodando() || conferindo();
+  const marcaveis = estado.tabelas.filter((t) => t.existeOrigem && t.existeDestino && !t.colunas.faltando.length && !t.idsIguais && t.origem.n > 0);
+  $("todas").checked = marcaveis.length > 0 && marcaveis.every((t) => selecionadas.has(t.nome));
+  $("todas").disabled = marcaveis.length === 0 || rodando() || conferindo();
+
+  const sem = $("semdestino");
+  const chaveSem = JSON.stringify(estado.semDestino);
+  if (sem.dataset.k !== chaveSem) {
+    sem.dataset.k = chaveSem; sem.replaceChildren();
+    for (const t of estado.semDestino) {
+      const tr = el("tr", null, "linha");
+      tr.append(el("td", t.nome));
+      tr.append(el("td", t.existeOrigem ? fmt(t.origem.n) : "não existe", t.existeOrigem ? "" : "mut"));
+      sem.append(tr);
+    }
+  }
+}
+
+function avisar(texto, cls) {
+  const a = $("aviso");
+  if (!texto) { a.style.display = "none"; return; }
+  a.style.display = ""; a.className = "aviso" + (cls ? " " + cls : ""); a.textContent = texto;
+}
+
+async function copiar(nomes, modo = "copiar") {
+  const sinc = modo === "sincronizar";
+  const bruto = sinc ? "" : $("limite").value.trim();
+  const limite = bruto === "" ? null : Number(bruto);
+  if (limite !== null && (!Number.isInteger(limite) || limite < 1)) { msg("O limite precisa ser um número inteiro maior que zero (ou deixe vazio para copiar tudo).", "av"); return; }
+  const tenant = tenantEscolhido();
+  const nomeMun = idValido($("tenantManual").value.trim()) ? $("tenantManual").value.trim() : $("municipio").selectedOptions[0].textContent;
+  const texto = [
+    (sinc ? "SINCRONIZAR ALTERAÇÕES de " : "Copiar ") + (nomes.length > 1 ? nomes.length + " tabelas" : nomes[0]),
+    P.rotuloMunicipio + ": " + nomeMun,
+    sinc ? "relê a tabela inteira e compara linha a linha (pode demorar)" : $("retomar").checked ? "retoma depois do último id já copiado (confere as contagens ao final)" : "relê a tabela desde o início (ignora o que já existe)",
+    limite === null ? "SEM limite: copia até terminar (tenta de novo sozinho se a rede falhar)" : "limite: até " + fmt(limite) + " linhas inseridas por tabela",
+    "",
+    "de  " + $("origem").textContent + "  (leitura)",
+    "para  " + $("destino").textContent,
+    "",
+    sinc ? "Insere o que falta e ATUALIZA no destino as linhas que mudaram na origem (só colunas em comum, só deste município). Nunca apaga. Confirma?" : "Só insere o que falta; nada é alterado nem apagado. Confirma?",
+  ].join(NL);
+  if (!confirm(texto)) return;
+  try {
+    const r = await api("/api/copiar", { method: "POST", body: JSON.stringify({ tenant, tabelas: nomes, limite, retomar: $("retomar").checked, modo }) });
+    job = r.job; msg(""); avisar(""); desenhar(); acompanhar();
+  } catch (e) { msg(e.message, "er"); }
+}
+
+function tudo() {
+  const nomes = estado.tabelas.filter((t) => t.existeOrigem && t.existeDestino && !t.idsIguais && t.origem.n > 0 && !t.colunas.faltando.length).map((t) => t.nome);
+  if (nomes.length) copiar(nomes);
+}
+
+async function cancelarCopia() {
+  const eConf = conferindo();
+  if (!confirm(eConf ? "Cancelar a conferência? Nada é alterado nos bancos." : "Cancelar a cópia? Ela para depois do lote atual; o que já foi copiado fica no destino.")) return;
+  try { await api("/api/cancelar", { method: "POST", body: "{}" }); } catch (e) { msg(e.message, "er"); }
+}
+
+/** Resumo de como terminou (aparece acima da tabela e fica até a próxima cópia). */
+function resumoDoJob() {
+  const ok = job.tabelas.filter((t) => t.status.startsWith("concluída"));
+  const ruins = job.tabelas.filter((t) => t.status === "parou" || t.status === "pulada");
+  const ins = job.tabelas.reduce((a, t) => a + t.inseridas, 0);
+  const atu = job.tabelas.reduce((a, t) => a + (t.atualizadas || 0), 0);
+  if (job.status === "concluído" && job.modo === "sincronizar") return [fmt(ins) + " linhas novas e " + fmt(atu) + " atualizadas em " + ok.length + " tabela(s). Sincronização concluída.", "ok"];
+  if (job.status === "concluído") return [fmt(ins) + " linhas inseridas em " + ok.length + " tabela(s). Cópia concluída.", "ok"];
+  if (job.status === "cancelado") return ["Cópia cancelada. " + fmt(ins) + " linhas já inseridas ficaram no destino.", "av"];
+  return [ruins.length + " tabela(s) com problema: " + ruins.map((t) => t.nome + " (" + (t.erro || t.status) + ")").join("; ") + ". As demais terminaram (" + fmt(ins) + " linhas inseridas).", "er"];
+}
+
+let ultimoJobVisto = null;
+function acompanhar() {
+  clearInterval(tempo);
+  tempo = setInterval(async () => {
+    try {
+      const r = await api("/api/job"); job = r.job; limites = r.limites; mostrarLimites();
+      if (!job) return;
+      desenhar();
+      if (job.status !== "rodando") {
+        clearInterval(tempo);
+        const [t, c] = resumoDoJob(); avisar(t, c); msg("");
+        await atualizar();
+        for (const [nome, r2] of linhasDom) { const it = job.tabelas.find((x) => x.nome === nome); if (it && it.inseridas > 0) { r2.tr.classList.add("piscou"); r2.tr.addEventListener("animationend", () => r2.tr.classList.remove("piscou"), { once: true }); } }
+      }
+    } catch (e) {
+      // Falha de leitura NÃO para a cópia (ela roda no servidor): só avisa e tenta de novo no próximo tique.
+      msg("sem resposta do painel (a cópia segue no servidor); tentando de novo…", "av");
+    }
+  }, 1000);
+}
+
+/** Ao abrir/recarregar a página: se há cópia rodando (ou terminada), reaparece e continua sendo acompanhada. */
+async function retomar() {
+  try {
+    const rc = await api("/api/conferencia");
+    if (rc.conferencia) { conf = rc.conferencia; }
+  } catch (e) { /* sem conferência anterior */ }
+  try {
+    const r = await api("/api/job");
+    if (!r.job && !conf) return;
+    if (!r.job) {
+      const doConf = conf.tenant;
+      if ([...$("municipio").options].some((o) => o.value === doConf)) $("municipio").value = doConf; else $("tenantManual").value = doConf;
+      await atualizar(); desenharConf(); if (conferindo()) acompanharConf();
+      return;
+    }
+    job = r.job;
+    const doJob = r.job.tenant;
+    if (!doJob) return;
+    if ([...$("municipio").options].some((o) => o.value === doJob)) $("municipio").value = doJob;
+    else $("tenantManual").value = doJob;
+    await atualizar();
+    desenharConf(); if (conferindo()) acompanharConf();
+    if (job.status === "rodando") acompanhar();
+    else { const [t, c] = resumoDoJob(); avisar("Última cópia: " + t, c); }
+  } catch (e) { /* sem job anterior ou painel ainda subindo */ }
+}
+
+
+// ---------------- conferência de conteúdo ----------------
+async function conferir() {
+  if (!estado) { msg("Escolha " + P.rotuloMunicipio + " antes.", "av"); return; }
+  const nomes = estado.tabelas.filter((t) => t.existeOrigem && t.existeDestino).map((t) => t.nome);
+  if (!nomes.length) { msg("Nenhuma tabela existe nos dois lados.", "av"); return; }
+  try {
+    const r = await api("/api/conferir", { method: "POST", body: JSON.stringify({ tenant: tenantEscolhido(), tabelas: nomes }) });
+    conf = r.conferencia; msg(""); desenharConf(); desenhar(); acompanharConf();
+  } catch (e) { msg(e.message, "er"); }
+}
+
+function veredito(it) {
+  if (it.status === "parou") return ["falhou", "er"];
+  if (it.status === "cancelada") return ["cancelada", "av"];
+  if (it.status !== "concluída") return [it.status, "ci copiando"];
+  if (!it.faltando && !it.diferentes && !it.sobrando) return ["idêntica", "ok"];
+  return ["diverge", "er"];
+}
+
+function desenharConf() {
+  if (!conf) { $("cardConf").style.display = "none"; return; }
+  $("cardConf").style.display = "";
+  const feitas = conf.tabelas.filter((t) => t.status === "concluída");
+  const divergem = feitas.filter((t) => t.faltando || t.diferentes || t.sobrando);
+  const linhas = feitas.reduce((a, t) => a + t.lidas, 0);
+  let banner = "", cls = "";
+  if (conf.status === "rodando") { banner = "Conferindo… " + feitas.length + " de " + conf.tabelas.length + " tabelas."; cls = ""; }
+  else if (conf.status === "cancelado") { banner = "Conferência cancelada; resultado parcial."; cls = "av"; }
+  else if (divergem.length === 0 && feitas.length === conf.tabelas.length) { banner = "✔ Os dois bancos batem: " + feitas.length + " tabelas, " + fmt(linhas) + " linhas, conteúdo idêntico em todas as colunas em comum."; cls = "ok"; }
+  else if (divergem.length === 0) { banner = "Sem divergência nas tabelas conferidas, mas " + (conf.tabelas.length - feitas.length) + " tabela(s) não foram conferidas (veja abaixo)."; cls = "av"; }
+  else { banner = "⚠ " + divergem.length + " tabela(s) divergem entre os dois bancos. Veja os detalhes abaixo."; cls = "er"; }
+  const a = $("confBanner"); a.style.display = ""; a.className = "aviso" + (cls ? " " + cls : ""); a.textContent = banner;
+  $("btnBaixar").style.display = conf.status === "rodando" ? "none" : "";
+
+  const chave = JSON.stringify(conf.tabelas) + conf.status;
+  const lista = $("confLista");
+  if (lista.dataset.k === chave) return;
+  lista.dataset.k = chave; lista.replaceChildren();
+  for (const it of conf.tabelas) {
+    const [txt, c] = veredito(it);
+    const box = el("div", null, "conf-item");
+    const topo = el("div", null, "topo");
+    topo.append(el("b", it.nome), el("span", txt, "chip " + c));
+    topo.append(el("span", fmt(it.lidas) + " de " + fmt(it.total) + " linhas conferidas · faltam no destino: " + fmt(it.faltando) + " · diferentes: " + fmt(it.diferentes) + " · sobram no destino: " + fmt(it.sobrando), "nums"));
+    box.append(topo);
+    if (it.status === "conferindo" || it.status === "preparando") {
+      const tb = el("div", null, "trilhob"); const bar = document.createElement("i"); bar.style.width = (it.total ? Math.min(100, (it.lidas / it.total) * 100) : 0) + "%"; tb.append(bar);
+      box.append(tb, el("div", (it.fase || it.status) + (it.detalhe ? " · " + it.detalhe : ""), "det2"));
+    }
+    if (it.erro) box.append(el("div", it.erro, "det2 er"));
+    const cd = Object.entries(it.colunasDiferentes || {}).sort((x, y) => y[1] - x[1]);
+    if (cd.length) box.append(el("div", "Colunas que diferem (na amostra de até 20 linhas): " + cd.map(([n, q]) => n + " (" + q + ")").join(", "), "det2 av"));
+    for (const [k, rot] of [["faltando", "Exemplos de ids que faltam no destino"], ["diferentes", "Exemplos de ids com conteúdo diferente"], ["sobrando", "Exemplos de ids que sobram no destino"]]) {
+      if (it.exemplos[k].length) box.append(el("div", rot + ": " + it.exemplos[k].join(", "), "det2"));
+    }
+    if (it.colunasIgnoradas.length) box.append(el("div", "Fora da comparação: " + it.colunasIgnoradas.join(", "), "det2"));
+    lista.append(box);
+  }
+  $("confNota").textContent = "Compara o texto de TODAS as colunas que existem nos dois bancos (fuso UTC nos dois lados), linha a linha, por hash. Só leitura; só ids de exemplo e nomes de coluna aparecem aqui, nunca valores. Se você copiou só uma amostra, é esperado que faltem linhas no destino.";
+}
+
+function acompanharConf() {
+  clearInterval(tempoConf);
+  tempoConf = setInterval(async () => {
+    try {
+      const r = await api("/api/conferencia"); conf = r.conferencia;
+      if (!conf) return;
+      desenharConf(); desenhar();
+      if (conf.status !== "rodando") { clearInterval(tempoConf); await atualizar(); }
+    } catch (e) { msg("sem resposta do painel (a conferência segue no servidor); tentando de novo…", "av"); }
+  }, 1000);
+}
+
+function baixarRelatorio() {
+  if (!conf) return;
+  const dados = { geradoEm: new Date().toISOString(), origem: $("origem").textContent, destino: $("destino").textContent, ...conf };
+  delete dados.cancelar;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" }));
+  const a = document.createElement("a"); a.href = url; a.download = "conferencia-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".json"; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$("conferir").onclick = conferir;
+$("btnBaixar").onclick = baixarRelatorio;
+$("atualizar").onclick = atualizar;
+$("atualizar2").onclick = atualizar;
+$("cancelar").onclick = cancelarCopia;
+$("btnDiag").onclick = diagnosticar;
+$("tenantManual").onchange = atualizar;
+$("municipio").onchange = atualizar;
+$("tudo").onclick = tudo;
+$("sincronizar").onclick = () => {
+  if (!estado) return;
+  const ok = (t) => t.existeOrigem && t.existeDestino && t.origem.n > 0 && !t.colunas.faltando.length;
+  const nomes = estado.tabelas.filter((t) => ok(t) && (selecionadas.size ? selecionadas.has(t.nome) : true)).map((t) => t.nome);
+  if (nomes.length) copiar(nomes, "sincronizar");
+};
+$("sel").onclick = () => { if (estado) copiar(estado.tabelas.filter((t) => selecionadas.has(t.nome)).map((t) => t.nome)); };
+$("todas").onchange = () => {
+  if (!estado) return;
+  for (const t of estado.tabelas) {
+    const ok = t.existeOrigem && t.existeDestino && !t.colunas.faltando.length && !t.idsIguais && t.origem.n > 0;
+    if (ok && $("todas").checked) selecionadas.add(t.nome); else selecionadas.delete(t.nome);
+  }
+  desenhar();
+};
+iniciar().then(retomar);
+</script>
+</body>
+</html>
