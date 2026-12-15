@@ -175,6 +175,7 @@
       <div id="editorPerfil" style="display:none;margin-top:14px;border-top:1px solid var(--bd);padding-top:14px">
         <div class="barra">
           <label>Nome <input id="perfilNome" placeholder="meu-servico" style="width:200px"></label>
+          <label title="Origem: tabelas com os nomes do banco de origem, tradução origem → destino (padrão do painel). Destino: modelo como o docs/migracao-painel.json, com os nomes do destino e a tradução destino → origem; o painel converte ao salvar.">Nomes no JSON <select id="perfilFormato" style="min-width:0"><option value="origem">da origem (padrão)</option><option value="destino">do destino (docs/migracao-painel.json)</option></select></label>
           <button type="button" id="perfilModelo">Carregar modelo</button>
           <button type="button" id="perfilCarregar" title="Carrega o perfil selecionado acima (só os cadastrados pela tela)">Editar o selecionado</button>
           <button type="button" id="perfilSalvar" class="pri">Salvar perfil</button>
@@ -884,7 +885,7 @@ $("perfilCarregar").onclick = async () => {
 $("perfilSalvar").onclick = async () => {
   let cfg; try { cfg = JSON.parse($("perfilJson").value); } catch (e) { msgP("JSON inválido: " + e.message, "er"); return; }
   const nome = $("perfilNome").value.trim();
-  try { await api("/api/perfis", { method: "POST", body: JSON.stringify({ nome, config: cfg }) }); await recarregarPerfis(nome); msgP("perfil salvo", "ok"); }
+  try { await api("/api/perfis", { method: "POST", body: JSON.stringify({ nome, config: cfg, formato: $("perfilFormato").value }) }); await recarregarPerfis(nome); $("perfilFormato").value = "origem"; msgP("perfil salvo", "ok"); }
   catch (e) { msgP(e.message, "er"); }
 };
 $("perfilRemover").onclick = async () => {

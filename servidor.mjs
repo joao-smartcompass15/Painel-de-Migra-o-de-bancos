@@ -29,7 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { carregarConfiguracao, validarConfiguracao, ConfiguracaoInvalida } from "./configuracao.mjs";
+import { carregarConfiguracao, validarConfiguracao, converterNomesDoDestino, ConfiguracaoInvalida } from "./configuracao.mjs";
 import { prepararChave, registroDaChaveFixa, chaveConfere, criarSessoes, lerCookie, validarUrlPostgres } from "./autenticacao.mjs";
 
 const aqui = path.dirname(fileURLToPath(import.meta.url));
@@ -245,12 +245,14 @@ async function conectar({ perfil, urlOrigem, urlDestino, schema }) {
 }
 
 /** Valida e grava um perfil cadastrado pela tela. Nome de perfil embutido (arquivo .mjs) não pode ser sobrescrito. */
-function salvarPerfil(nome, config) {
+function salvarPerfil(nome, config, formato = "origem") {
   if (!NOME_PERFIL.test(nome)) throw new ErroDeConexao("nome do perfil: use letras minúsculas, dígitos, - e _ (até 40, começando por letra ou dígito)");
   if (fs.existsSync(caminhoDoPerfil(nome))) throw new ErroDeConexao("já existe um perfil embutido com esse nome; escolha outro");
   if (config === null || typeof config !== "object" || Array.isArray(config)) throw new ErroDeConexao("a configuração precisa ser um objeto JSON");
   if (config.migrations && config.migrations.pasta != null) throw new ErroDeConexao("perfil cadastrado pela tela não usa migrations.pasta (deixe null ou omita)");
   try {
+    // "destino": modelo escrito com os nomes do destino (docs/migracao-painel.json); grava já convertido para o formato do painel.
+    if (formato === "destino") config = converterNomesDoDestino(config);
     validarConfiguracao(config, PASTA_PERFIS);
   } catch (e) {
     if (e instanceof ConfiguracaoInvalida) throw new ErroDeConexao("configuração inválida: " + e.message);
@@ -1222,7 +1224,7 @@ const servidor = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/perfis") {
       const b = await lerCorpo(req, 200_000);
       try {
-        salvarPerfil(String(b.nome ?? ""), b.config);
+        salvarPerfil(String(b.nome ?? ""), b.config, b.formato === "destino" ? "destino" : "origem");
       } catch (e) {
         if (e instanceof ErroDeConexao) return responder(res, 400, { erro: e.message });
         throw e;
