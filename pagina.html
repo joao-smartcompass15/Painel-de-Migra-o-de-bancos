@@ -244,6 +244,11 @@
   </div>
 
   <div class="card">
+    <div class="cab"><h2 style="margin:0">Histórico e auditoria</h2><button id="btnHistorico">Carregar</button></div>
+    <div id="historico" class="nota">Cópias, sincronizações, conferências, conexões e logins deste painel (sem credenciais nem valores de linhas).</div>
+  </div>
+
+  <div class="card">
     <h2 data-t="Ainda sem tabela em {destino} (fase futura)">Ainda sem tabela no destino</h2>
     <table>
       <thead><tr><th>Tabela</th><th data-t="{origem}">Origem</th></tr></thead>
@@ -285,6 +290,7 @@ async function api(caminho, opcoes = {}) {
   if (!r.ok) { const e = new Error(j.erro || "falhou (" + r.status + ")"); e.dica = j.dica; throw e; }
   return j;
 }
+function duracao(s) { if (s < 60) return s + "s"; if (s < 3600) return Math.round(s / 60) + " min"; return Math.floor(s / 3600) + " h " + Math.round((s % 3600) / 60) + " min"; }
 function el(tag, texto, cls) { const e = document.createElement(tag); if (texto != null) e.textContent = texto; if (cls) e.className = cls; return e; }
 function msg(t, cls) { const m = $("msg"); m.textContent = t || ""; m.className = cls || "mut"; }
 
@@ -461,6 +467,7 @@ function atualizarLinha(r, t, item) {
   let d = "";
   if (item && item.status !== "na fila") {
     d = item.status + (item.erro ? ": " + item.erro : "") + " · " + fmt(item.inseridas) + " inseridas, " + (item.atualizadas ? fmt(item.atualizadas) + " atualizadas, " : "") + fmt(item.jaExistiam) + " já existiam" + (item.limite ? " · limite " + fmt(item.limite) : "");
+    if (item.linhasPorSegundo) d += " · " + fmt(item.linhasPorSegundo) + " linhas/s" + (item.etaSegundos != null ? " · faltam ~" + duracao(item.etaSegundos) : "");
     if (item.detalhe) d += " · " + item.detalhe;
   }
   def(r.det, d, "det" + (item && item.erro ? " er" : item && item.detalhe ? " av" : ""));
@@ -735,6 +742,27 @@ function baixarRelatorio() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const ROTULO_EVENTO = { login: "login", login_falhou: "login recusado", conectou: "conectou", desconectou: "desconectou", copia_iniciada: "cópia iniciada", copia_finalizada: "cópia finalizada", conferencia_iniciada: "conferência iniciada", conferencia_finalizada: "conferência finalizada" };
+async function carregarHistorico() {
+  const alvo = $("historico");
+  try {
+    const r = await api("/api/historico");
+    if (!r.eventos.length) { alvo.textContent = "Nenhum evento registrado ainda."; return; }
+    const t = el("table"); const corpo = el("tbody");
+    for (const ev of r.eventos) {
+      const tr = el("tr", null, "linha");
+      let det = "";
+      if (ev.tabelas) det = ev.tabelas.map((x) => typeof x === "string" ? x : x.nome + (x.inseridas != null ? " +" + fmt(x.inseridas) : "") + (x.status && x.status !== "concluída" ? " (" + x.status + ")" : "")).join(", ");
+      if (ev.origem) det = (ev.perfil ? ev.perfil + " · " : "") + ev.origem.host + "/" + ev.origem.banco + " → " + ev.destino.host + "/" + ev.destino.banco + (det ? " · " + det : "");
+      if (ev.ip) det = "IP " + ev.ip;
+      tr.append(el("td", new Date(ev.em).toLocaleString("pt-BR")), el("td", (ROTULO_EVENTO[ev.tipo] || ev.tipo) + (ev.status ? " · " + ev.status : ""), ev.tipo === "login_falhou" ? "er" : ""), el("td", det, "mut"));
+      tr.lastChild.style.whiteSpace = "normal"; tr.lastChild.style.textAlign = "left"; tr.children[1].style.textAlign = "left";
+      corpo.append(tr);
+    }
+    t.append(corpo); alvo.replaceChildren(t);
+  } catch (e) { alvo.textContent = "Falhou: " + e.message; }
+}
+$("btnHistorico").onclick = carregarHistorico;
 $("conferir").onclick = conferir;
 $("btnBaixar").onclick = baixarRelatorio;
 $("atualizar").onclick = atualizar;
