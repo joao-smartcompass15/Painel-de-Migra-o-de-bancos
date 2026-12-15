@@ -166,11 +166,24 @@
     <form id="formConexao" autocomplete="off">
       <div class="barra">
         <label>Serviço (perfil) <select id="perfil" style="min-width:200px" required></select></label>
+        <button type="button" id="btnPerfis" title="Cadastrar, editar ou remover perfis de serviço">Gerenciar perfis</button>
         <label>Schema da origem <input id="schemaOrigem" placeholder="public" style="width:140px"></label>
       </div>
       <div class="barra" style="margin-top:10px"><label style="flex:1">Origem (somente leitura) <input id="urlOrigem" type="password" autocomplete="off" placeholder="postgresql://usuario:senha@host:5432/banco" style="flex:1;width:auto" required></label></div>
       <div class="barra" style="margin-top:10px"><label style="flex:1">Destino (recebe a cópia) <input id="urlDestino" type="password" autocomplete="off" placeholder="postgresql://usuario:senha@host:5432/banco" style="flex:1;width:auto" required></label></div>
       <div class="barra" style="margin-top:12px"><button id="btnConectar" class="pri" type="submit">Conectar</button><span id="msgConexao" class="mut"></span></div>
+      <div id="editorPerfil" style="display:none;margin-top:14px;border-top:1px solid var(--bd);padding-top:14px">
+        <div class="barra">
+          <label>Nome <input id="perfilNome" placeholder="meu-servico" style="width:200px"></label>
+          <button type="button" id="perfilModelo">Carregar modelo</button>
+          <button type="button" id="perfilCarregar" title="Carrega o perfil selecionado acima (só os cadastrados pela tela)">Editar o selecionado</button>
+          <button type="button" id="perfilSalvar" class="pri">Salvar perfil</button>
+          <button type="button" id="perfilRemover" class="perigo">Remover o selecionado</button>
+          <span id="msgPerfil" class="mut"></span>
+        </div>
+        <textarea id="perfilJson" spellcheck="false" style="width:100%;min-height:320px;margin-top:10px;font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--fg);background:rgba(255,255,255,.04);border:1px solid var(--bd);border-radius:10px;padding:10px"></textarea>
+        <p class="nota">JSON com as mesmas regras do README: <b>textos</b>, <b>municipios</b>, <b>colunaMunicipio</b>, <b>tabelas</b> (em ordem de dependência), etc. Nomes só com letras minúsculas, dígitos e _. É validado ao salvar e fica no volume do painel. Perfil é só configuração (não executa código).</p>
+      </div>
       <p class="nota">As URLs ficam só na memória do painel enquanto ele estiver ligado: não vão para disco, log nem para esta tela (aqui só aparecem host, porta e banco). Reiniciar o painel desconecta. Use um usuário da <b>origem</b> só com leitura.</p>
     </form>
   </div>
@@ -742,7 +755,7 @@ function baixarRelatorio() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const ROTULO_EVENTO = { login: "login", login_falhou: "login recusado", conectou: "conectou", desconectou: "desconectou", copia_iniciada: "cópia iniciada", copia_finalizada: "cópia finalizada", conferencia_iniciada: "conferência iniciada", conferencia_finalizada: "conferência finalizada" };
+const ROTULO_EVENTO = { perfil_salvo: "perfil salvo", perfil_removido: "perfil removido", login: "login", login_falhou: "login recusado", conectou: "conectou", desconectou: "desconectou", copia_iniciada: "cópia iniciada", copia_finalizada: "cópia finalizada", conferencia_iniciada: "conferência iniciada", conferencia_finalizada: "conferência finalizada" };
 async function carregarHistorico() {
   const alvo = $("historico");
   try {
@@ -844,6 +857,40 @@ $("formConexao").onsubmit = async (ev) => {
     mostrarConexao(await api("/api/conexao")); await entrarNoApp();
   } catch (e) { m.textContent = e.message + (e.dica ? " (" + e.dica + ")" : ""); m.className = "er"; }
   finally { $("btnConectar").disabled = false; }
+};
+const MODELO_PERFIL = {
+  textos: { titulo: "Migração de exemplo", rotuloOrigem: "origem", rotuloDestino: "destino", rotuloMunicipio: "cliente", comandoMigrations: null },
+  municipios: { tabela: "cliente", colunaId: "id", colunaRotulo: "nome", colunaComplemento: null, tipoId: "uuid" },
+  colunaMunicipio: "cliente_id", colunaId: "id", tipoId: "uuid",
+  raiz: null,
+  tabelas: [{ nome: "pedido", pais: [] }, { nome: "pedido_item", pais: ["pedido"] }],
+  semDestino: [],
+  migrations: null,
+  traducao: { tabelas: {}, colunas: {} },
+  contextoOrigem: {},
+};
+const msgP = (t, cls) => { $("msgPerfil").textContent = t || ""; $("msgPerfil").className = cls || "mut"; };
+async function recarregarPerfis(selecionar) {
+  const c = await api("/api/conexao"); const sel = $("perfil"); sel.replaceChildren();
+  for (const p of c.perfis || []) { const o = el("option", p); o.value = p; sel.append(o); }
+  if (selecionar) sel.value = selecionar;
+}
+$("btnPerfis").onclick = () => { const e = $("editorPerfil"); e.style.display = e.style.display === "none" ? "" : "none"; if (!$("perfilJson").value) $("perfilJson").value = JSON.stringify(MODELO_PERFIL, null, 2); };
+$("perfilModelo").onclick = () => { $("perfilJson").value = JSON.stringify(MODELO_PERFIL, null, 2); $("perfilNome").value = ""; msgP(""); };
+$("perfilCarregar").onclick = async () => {
+  try { const r = await api("/api/perfil?nome=" + encodeURIComponent($("perfil").value)); $("perfilNome").value = r.nome; $("perfilJson").value = JSON.stringify(r.config, null, 2); msgP("carregado", "ok"); }
+  catch (e) { msgP(e.message, "er"); }
+};
+$("perfilSalvar").onclick = async () => {
+  let cfg; try { cfg = JSON.parse($("perfilJson").value); } catch (e) { msgP("JSON inválido: " + e.message, "er"); return; }
+  const nome = $("perfilNome").value.trim();
+  try { await api("/api/perfis", { method: "POST", body: JSON.stringify({ nome, config: cfg }) }); await recarregarPerfis(nome); msgP("perfil salvo", "ok"); }
+  catch (e) { msgP(e.message, "er"); }
+};
+$("perfilRemover").onclick = async () => {
+  const nome = $("perfil").value; if (!nome || !confirm("Remover o perfil " + nome + "?")) return;
+  try { await api("/api/perfis/remover", { method: "POST", body: JSON.stringify({ nome }) }); await recarregarPerfis(); msgP("removido", "ok"); }
+  catch (e) { msgP(e.message, "er"); }
 };
 $("btnTrocar").onclick = () => { $("formConexao").style.display = ""; $("resumoConexao").style.display = "none"; };
 $("btnDesconectar").onclick = async () => {
