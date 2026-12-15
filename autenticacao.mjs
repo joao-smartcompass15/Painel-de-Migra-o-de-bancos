@@ -18,6 +18,16 @@ function derivar(chave, sal) {
   return crypto.scryptSync(chave, sal, 32, SCRYPT);
 }
 
+/**
+ * Chave definida pelo dono numa variável de ambiente (PAINEL_CHAVE): vale no lugar da gerada, não precisa
+ * caçar nada no log e sobrevive a redeploy sem volume. Só o hash fica em memória.
+ */
+export function registroDaChaveFixa(chave) {
+  if (typeof chave !== "string" || chave.length < 16 || chave.length > 200) throw new Error("PAINEL_CHAVE precisa ter de 16 a 200 caracteres.");
+  const sal = crypto.randomBytes(16);
+  return { versao: 1, origem: "env", sal: sal.toString("hex"), hash: derivar(chave, sal).toString("hex") };
+}
+
 /** Cria a chave se ainda não existe. Devolve `{ novaChave }` só na primeira vez; depois, `{ novaChave: null }`. */
 export function prepararChave(pastaDados) {
   const arquivo = path.join(pastaDados, "chave.json");
