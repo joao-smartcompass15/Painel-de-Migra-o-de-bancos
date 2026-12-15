@@ -30,7 +30,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { carregarConfiguracao, validarConfiguracao, ConfiguracaoInvalida } from "./configuracao.mjs";
-import { prepararChave, chaveConfere, criarSessoes, lerCookie, validarUrlPostgres } from "./autenticacao.mjs";
+import { prepararChave, registroDaChaveFixa, chaveConfere, criarSessoes, lerCookie, validarUrlPostgres } from "./autenticacao.mjs";
 
 const aqui = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1139,7 +1139,13 @@ const hostPermitido = (h) => {
 };
 
 // Acesso: chave mostrada uma vez + sessões em memória.
-const chave = prepararChave(PASTA_DADOS);
+// PAINEL_CHAVE (opcional) define a chave de acesso; sem ela, uma chave é gerada e mostrada uma única vez no log.
+let chave;
+try {
+  chave = process.env.PAINEL_CHAVE ? { arquivo: null, novaChave: null, registro: registroDaChaveFixa(process.env.PAINEL_CHAVE), fixa: true } : prepararChave(PASTA_DADOS);
+} catch (e) {
+  falhar(e.message);
+}
 const sessoes = criarSessoes();
 const NOME_COOKIE = "painel_sessao";
 
@@ -1388,6 +1394,8 @@ servidor.listen(PORTA, ESCUTA, async () => {
     console.log(`[painel]  ${chave.novaChave}`);
     console.log("[painel]  Só o hash fica gravado. Para trocar: apague chave.json do volume e reinicie.");
     console.log("[painel] ============================================================\n");
+  } else if (chave.fixa) {
+    console.log("[painel] chave de acesso definida pela variável PAINEL_CHAVE.");
   } else {
     console.log(`[painel] chave de acesso já existe (${path.relative(process.cwd(), chave.arquivo) || chave.arquivo}); ela não é mostrada de novo.`);
   }
