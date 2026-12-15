@@ -1,31 +1,27 @@
-// Painel local de migração de dados: um banco Postgres (origem) -> outro (destino), por recorte e tabela.
+// Painel de migração de dados: um banco Postgres (origem) -> outro (destino), por recorte e tabela.
 //
-// Ferramenta do DONO, roda na máquina dele, fora da imagem Docker. NÃO sobe com nenhum serviço.
-// É UMA só para todos os serviços: cada serviço guarda a própria configuração (painel.config.mjs).
+// Ferramenta do DONO. Roda local (127.0.0.1) ou numa VPS/Dokploy atrás de domínio + Kong.
+// É UMA só para todos os serviços: cada serviço tem um PERFIL (arquivo *.config.mjs) com tabelas,
+// recorte e tradução de nomes. Origem e destino são informados NA TELA, depois do login.
 //
-//   - ORIGEM: somente leitura. Toda conexão abre com
-//     default_transaction_read_only=on e cada leitura roda em transação READ ONLY
-//     com o município publicado em app.tenant_id (RLS da origem, se houver).
-//   - DESTINO (serviço): só recebe INSERT ... ON CONFLICT (id) DO NOTHING, por clique,
-//     por município e por tabela. Nunca apaga. UPDATE só no modo explícito "sincronizar"
-//     (linhas que mudaram na origem, só colunas em comum, só do município). Repetir é seguro.
-//   - O navegador só recebe CONTAGENS e nomes de tabela. Nenhuma linha (CPF/CNPJ, nome,
-//     valores) passa pelo painel; o dado vai direto de um banco para o outro.
-//   - Escuta só em 127.0.0.1, confere o Host (anti DNS rebinding) e exige um token
-//     aleatório por execução em toda chamada /api.
+//   - Acesso: chave secreta gerada na primeira execução e mostrada uma única vez (veja autenticacao.mjs).
+//     Sem login, nenhuma rota /api (exceto login/sessão) responde.
+//   - Credenciais dos bancos: digitadas na tela, guardadas SÓ na memória do processo. Nunca vão para
+//     disco, log ou resposta da API (a tela só recebe host, porta e nome do banco).
+//   - ORIGEM: somente leitura. Toda conexão abre com default_transaction_read_only=on e cada leitura
+//     roda em transação READ ONLY com o município publicado nas variáveis de sessão do perfil (RLS).
+//   - DESTINO: só recebe INSERT ... ON CONFLICT (id) DO NOTHING, por clique, por município e por tabela.
+//     Nunca apaga. UPDATE só no modo explícito "sincronizar". Repetir é seguro.
+//   - O navegador só recebe CONTAGENS e nomes de tabela. Nenhuma linha passa pelo painel.
 //
-// Genérico: as tabelas, dependências, coluna de município etc. vêm de um arquivo de
-// configuração do serviço (painel.config.mjs na pasta onde o painel é executado, por padrão).
-// Veja o README desta pasta para ligar um serviço novo.
-//
-// Variáveis (arquivo .env, que nunca é versionado):
-//   DATABASE_URL          banco do DESTINO (o serviço), o mesmo do .env do serviço
-//   ORIGEM_DATABASE_URL   banco da ORIGEM, só leitura
-//   ORIGEM_SCHEMA         opcional, schema das tabelas na origem (padrão public)
-//   PAINEL_CONFIG         opcional, caminho do arquivo de configuração (padrão ./painel.config.mjs)
-//   PAINEL_PORT           opcional, padrão 4871
-//
-// Uso (na pasta do serviço): node --env-file=.env ../painel-migracao/servidor.mjs   (Node >= 20.6)
+// Variáveis de ambiente:
+//   PAINEL_HOST            interface de escuta (padrão 127.0.0.1; no Docker, 0.0.0.0)
+//   PAINEL_PORT            porta (padrão 4871)
+//   PAINEL_HOSTS           domínios aceitos no cabeçalho Host, separados por vírgula (obrigatório se PAINEL_HOST != 127.0.0.1)
+//   PAINEL_DADOS           pasta de dados persistente, onde fica o hash da chave (padrão ./.painel)
+//   PAINEL_CONFIGS         pasta dos perfis *.config.mjs (padrão ./configs, ao lado deste arquivo)
+//   PAINEL_CONFIAR_PROXY   "1" quando há proxy na frente (Traefik/Kong): usa X-Forwarded-For/Proto
+//   Uso local legado (opcional): DATABASE_URL + ORIGEM_DATABASE_URL + PAINEL_CONFIG conectam sozinhos ao subir.
 
 import http from "node:http";
 import crypto from "node:crypto";
@@ -34,6 +30,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { carregarConfiguracao, ConfiguracaoInvalida } from "./configuracao.mjs";
+import { prepararChave, chaveConfere, criarSessoes, lerCookie, validarUrlPostgres } from "./autenticacao.mjs";
 
 const aqui = path.dirname(fileURLToPath(import.meta.url));
 
@@ -42,35 +39,17 @@ function falhar(msg) {
   process.exit(1);
 }
 
-const CAMINHO_CONFIG = path.resolve(process.cwd(), process.env.PAINEL_CONFIG ?? "painel.config.mjs");
-if (!fs.existsSync(CAMINHO_CONFIG)) {
-  falhar(`Não achei a configuração do painel em ${CAMINHO_CONFIG}.\nRode o painel na pasta do serviço (onde está o painel.config.mjs) ou aponte PAINEL_CONFIG para o arquivo.`);
-}
-let CFG;
-try {
-  CFG = await carregarConfiguracao(CAMINHO_CONFIG);
-} catch (e) {
-  if (e instanceof ConfiguracaoInvalida) falhar("Configuração inválida: " + e.message);
-  throw e;
-}
-const TABELAS = CFG.tabelas;
-const SEM_DESTINO = CFG.semDestino;
-const RAIZ = CFG.raiz?.tabela ?? null;
-const COL_MUN = CFG.colunaMunicipio;
-const COL_ID = CFG.colunaId;
-const TIPO_ID = CFG.tipoId;
-
-// Origem e destino podem batizar tabelas e colunas de outro jeito (o monólito em português, o serviço
-// em inglês). Toda a configuração fala os nomes da ORIGEM; estes dois acham o nome do lado pedido.
-const TRAD = CFG.traducao;
-const tabDe = (lado, nome) => (lado === "origem" ? nome : (TRAD.tabelas[nome] ?? nome));
-const colDe = (lado, tabela, nome) => (lado === "origem" ? nome : (TRAD.colunas[tabela]?.[nome] ?? nome));
-const ladoDe = (pool) => (pool === origem ? "origem" : "destino");
 const PORTA = Number(process.env.PAINEL_PORT ?? 4871);
-const TOKEN = crypto.randomBytes(24).toString("hex");
+const ESCUTA = process.env.PAINEL_HOST ?? "127.0.0.1";
+const PASTA_DADOS = path.resolve(process.cwd(), process.env.PAINEL_DADOS ?? ".painel");
+const PASTA_CONFIGS = path.resolve(process.env.PAINEL_CONFIGS ?? path.join(aqui, "configs"));
+const CONFIAR_PROXY = process.env.PAINEL_CONFIAR_PROXY === "1";
+const REMOTO = ESCUTA !== "127.0.0.1" && ESCUTA !== "localhost";
+const HOSTS_EXTRAS = (process.env.PAINEL_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+if (REMOTO && !HOSTS_EXTRAS.length) falhar("PAINEL_HOST expõe o painel para fora: informe PAINEL_HOSTS com o(s) domínio(s) permitido(s) (ex.: migracao.exemplo.com.br).");
 
 /**
- * Freios contra uso em massa (robô, loop, clique repetido). Tudo ajustável no .env, e o
+ * Freios contra uso em massa (robô, loop, clique repetido). Tudo ajustável no ambiente, e o
  * contador de linhas zera ao reiniciar o painel, ou seja, só o dono libera mais.
  */
 const inteiro = (nome, padrao) => {
@@ -84,7 +63,7 @@ const TIMEOUT_CONEXAO_MS = inteiro("PAINEL_TIMEOUT_CONEXAO_MS", 10_000);
 const MAX_LINHAS_PARA_DIGITAL = inteiro("PAINEL_MAX_LINHAS_DIGITAL", 500_000);
 const LIMITES = {
   totalSessao: inteiro("PAINEL_MAX_LINHAS_SESSAO", 2_000_000), // teto de linhas inseridas desde que o painel subiu
-  requisicoesPorMinuto: inteiro("PAINEL_MAX_REQUISICOES_POR_MINUTO", 60), // /api, exceto o acompanhamento do job
+  requisicoesPorMinuto: inteiro("PAINEL_MAX_REQUISICOES_POR_MINUTO", 120), // /api, exceto o acompanhamento do job
   copiasPorHora: inteiro("PAINEL_MAX_COPIAS_POR_HORA", 20), // cliques de cópia por hora
 };
 /** Amostra máxima da tabela-raiz (config `raiz`) para as filhas copiarem só os registros presentes (lista vai no SQL). */
@@ -101,55 +80,146 @@ function dentroDoLimite(janela, max, msJanela) {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Perfil (configuração do serviço) e conexões: trocados em tempo de execução pela tela
+// ---------------------------------------------------------------------------
+let PERFIL = null; // nome do perfil ativo
+let CFG = null;
+let TABELAS = [];
+let SEM_DESTINO = [];
+let RAIZ = null;
+let COL_MUN = null;
+let COL_ID = null;
+let TIPO_ID = null;
+let TRAD = { tabelas: {}, colunas: {} };
 /** Formato aceito para o id do município (recorte), conforme a configuração. */
-const PADRAO_MUNICIPIO =
-  CFG.municipios.tipoId === "integer" ? /^[0-9]{1,18}$/ : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+let PADRAO_MUNICIPIO = /^$/;
+let SCHEMA_ORIGEM = "public";
+let origem = null;
+let destino = null;
+let infoOrigem = null;
+let infoDestino = null;
 
-// ---------------------------------------------------------------------------
-// Conexões
-// ---------------------------------------------------------------------------
+// Origem e destino podem batizar tabelas e colunas de outro jeito (o monólito em português, o serviço
+// em inglês). Toda a configuração fala os nomes da ORIGEM; estes dois acham o nome do lado pedido.
+const tabDe = (lado, nome) => (lado === "origem" ? nome : (TRAD.tabelas[nome] ?? nome));
+const colDe = (lado, tabela, nome) => (lado === "origem" ? nome : (TRAD.colunas[tabela]?.[nome] ?? nome));
+const ladoDe = (pool) => (pool === origem ? "origem" : "destino");
+const esquemaDe = (pool) => (pool === origem ? SCHEMA_ORIGEM : "public");
+const conectado = () => !!(origem && destino && CFG);
 
-function descreverUrl(url) {
-  const u = new URL(url);
-  return { host: u.hostname, porta: u.port || "5432", banco: u.pathname.replace(/^\//, "") };
+function aplicarConfig(cfg) {
+  CFG = cfg;
+  TABELAS = cfg.tabelas;
+  SEM_DESTINO = cfg.semDestino;
+  RAIZ = cfg.raiz?.tabela ?? null;
+  COL_MUN = cfg.colunaMunicipio;
+  COL_ID = cfg.colunaId;
+  TIPO_ID = cfg.tipoId;
+  TRAD = cfg.traducao;
+  PADRAO_MUNICIPIO = cfg.municipios.tipoId === "integer" ? /^[0-9]{1,18}$/ : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 }
 
-if (!process.env.DATABASE_URL) falhar("Falta DATABASE_URL (banco do serviço) no .env.");
-if (!process.env.ORIGEM_DATABASE_URL) falhar("Falta ORIGEM_DATABASE_URL (banco da origem, leitura) no .env.");
+/** Uso local legado: PAINEL_CONFIG aponta para um arquivo fora da pasta de perfis; ele aparece como o perfil "local". */
+const CONFIG_LOCAL = process.env.PAINEL_CONFIG ? path.resolve(process.cwd(), process.env.PAINEL_CONFIG) : null;
+const caminhoDoPerfil = (p) => (p === "local" && CONFIG_LOCAL ? CONFIG_LOCAL : path.join(PASTA_CONFIGS, `${p}.config.mjs`));
 
-const infoDestino = descreverUrl(process.env.DATABASE_URL);
-const infoOrigem = descreverUrl(process.env.ORIGEM_DATABASE_URL);
-if (
-  infoDestino.host === infoOrigem.host &&
-  infoDestino.porta === infoOrigem.porta &&
-  infoDestino.banco === infoOrigem.banco
-) {
-  falhar("ORIGEM_DATABASE_URL e DATABASE_URL apontam para o MESMO banco. Recusando para não escrever na origem.");
+/** Perfis disponíveis: arquivos `<nome>.config.mjs` na pasta de perfis. O nome só tem letras minúsculas, dígitos, - e _. */
+function listarPerfis() {
+  const nomes = fs.existsSync(PASTA_CONFIGS)
+    ? fs.readdirSync(PASTA_CONFIGS).map((f) => /^([a-z0-9][a-z0-9_-]*)\.config\.mjs$/.exec(f)?.[1]).filter(Boolean)
+    : [];
+  if (CONFIG_LOCAL && fs.existsSync(CONFIG_LOCAL)) nomes.push("local");
+  return nomes.sort();
 }
 
 // Mesmo fuso e mesma formatação de data/número nos dois lados, para a conferência de conteúdo não
 // acusar diferença que é só de apresentação do texto.
 const FORMATOS_IGUAIS = "-c TimeZone=UTC -c DateStyle=ISO,MDY -c IntervalStyle=iso_8601 -c extra_float_digits=3";
 
-// Schema das tabelas na ORIGEM (padrão public). Só letras minúsculas, dígitos e _.
-const SCHEMA_ORIGEM = process.env.ORIGEM_SCHEMA ?? "public";
-if (!/^[a-z_][a-z0-9_]*$/.test(SCHEMA_ORIGEM)) falhar("ORIGEM_SCHEMA inválido (use só letras minúsculas, dígitos e _).");
-const esquemaDe = (pool) => (pool === origem ? SCHEMA_ORIGEM : "public");
+function criarPools(urlOrigem, urlDestino, schema) {
+  const o = new pg.Pool({
+    connectionString: urlOrigem,
+    max: 4,
+    connectionTimeoutMillis: TIMEOUT_CONEXAO_MS,
+    options: `-c default_transaction_read_only=on -c statement_timeout=${TIMEOUT_CONSULTA_MS} -c search_path=${schema},public ${FORMATOS_IGUAIS}`,
+  });
+  const d = new pg.Pool({
+    connectionString: urlDestino,
+    max: 4,
+    connectionTimeoutMillis: TIMEOUT_CONEXAO_MS,
+    options: `-c statement_timeout=${TIMEOUT_CONSULTA_MS} ${FORMATOS_IGUAIS}`,
+  });
+  o.on("error", () => {});
+  d.on("error", () => {});
+  return { o, d };
+}
 
-const origem = new pg.Pool({
-  connectionString: process.env.ORIGEM_DATABASE_URL,
-  max: 4,
-  connectionTimeoutMillis: TIMEOUT_CONEXAO_MS,
-  options: `-c default_transaction_read_only=on -c statement_timeout=${TIMEOUT_CONSULTA_MS} -c search_path=${SCHEMA_ORIGEM},public ${FORMATOS_IGUAIS}`,
-});
-const destino = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
-  max: 4,
-  connectionTimeoutMillis: TIMEOUT_CONEXAO_MS,
-  options: `-c statement_timeout=${TIMEOUT_CONSULTA_MS} ${FORMATOS_IGUAIS}`,
-});
-origem.on("error", () => {});
-destino.on("error", () => {});
+class ErroDeConexao extends Error {
+  constructor(msg, dica = null) {
+    super(msg);
+    this.dica = dica;
+  }
+}
+
+/**
+ * Liga o painel a um perfil + origem + destino. Valida tudo ANTES de trocar o que está ativo e só
+ * troca se os dois bancos responderem. Nada disso é gravado em disco; as URLs ficam só nos pools.
+ */
+async function conectar({ perfil, urlOrigem, urlDestino, schema }) {
+  if (job?.status === "rodando" || conf?.status === "rodando") throw new ErroDeConexao("há uma cópia ou conferência rodando; aguarde terminar ou cancele antes de trocar as conexões");
+  if (!listarPerfis().includes(perfil)) throw new ErroDeConexao("perfil desconhecido");
+  const esquema = schema || "public";
+  if (!/^[a-z_][a-z0-9_]*$/.test(esquema)) throw new ErroDeConexao("schema da origem inválido (use só letras minúsculas, dígitos e _)");
+  const vo = validarUrlPostgres(urlOrigem);
+  if (!vo.ok) throw new ErroDeConexao("origem: " + vo.erro);
+  const vd = validarUrlPostgres(urlDestino);
+  if (!vd.ok) throw new ErroDeConexao("destino: " + vd.erro);
+  if (vo.info.host === vd.info.host && vo.info.porta === vd.info.porta && vo.info.banco === vd.info.banco) {
+    throw new ErroDeConexao("origem e destino apontam para o MESMO banco; recusado para não escrever na origem");
+  }
+  let cfg;
+  try {
+    cfg = await carregarConfiguracao(caminhoDoPerfil(perfil));
+  } catch (e) {
+    if (e instanceof ConfiguracaoInvalida) throw new ErroDeConexao("perfil inválido: " + e.message);
+    throw e;
+  }
+  const novos = criarPools(vo.url, vd.url, esquema);
+  try {
+    for (const [pool, rotulo] of [[novos.o, "origem"], [novos.d, "destino"]]) {
+      try {
+        await pool.query("SELECT 1");
+      } catch (e) {
+        throw new ErroDeConexao(`${rotulo}: não conectou (${erroSeguro(e)})`, dicaDoErro(e));
+      }
+    }
+  } catch (e) {
+    await Promise.allSettled([novos.o.end(), novos.d.end()]);
+    throw e;
+  }
+  const antigos = [origem, destino];
+  job = null;
+  conf = null;
+  aplicarConfig(cfg);
+  PERFIL = perfil;
+  SCHEMA_ORIGEM = esquema;
+  origem = novos.o;
+  destino = novos.d;
+  infoOrigem = vo.info;
+  infoDestino = vd.info;
+  await Promise.allSettled(antigos.filter(Boolean).map((p) => p.end()));
+}
+
+async function desconectar() {
+  if (job?.status === "rodando" || conf?.status === "rodando") throw new ErroDeConexao("há uma cópia ou conferência rodando; cancele antes de desconectar");
+  const antigos = [origem, destino];
+  origem = destino = infoOrigem = infoDestino = CFG = PERFIL = null;
+  job = null;
+  conf = null;
+  await Promise.allSettled(antigos.filter(Boolean).map((p) => p.end()));
+}
+
 
 const ident = (s) => `"${String(s).replace(/"/g, '""')}"`;
 
@@ -946,13 +1016,16 @@ async function rodarConferencia(c) {
 // ---------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------
-function responder(res, status, corpo, tipo = "application/json; charset=utf-8") {
-  res.writeHead(status, {
-    "content-type": tipo,
-    "cache-control": "no-store",
-    "x-content-type-options": "nosniff",
-    "content-security-policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
-  });
+const CABECALHOS_SEGUROS = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "content-security-policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+};
+
+function responder(res, status, corpo, tipo = "application/json; charset=utf-8", extras = {}) {
+  res.writeHead(status, { "content-type": tipo, ...CABECALHOS_SEGUROS, ...extras });
   res.end(typeof corpo === "string" ? corpo : JSON.stringify(corpo));
 }
 
@@ -984,26 +1057,108 @@ function limitesAtuais() {
   };
 }
 
-const HOSTS_OK = new Set([`127.0.0.1:${PORTA}`, `localhost:${PORTA}`]);
+const HOSTS_OK = new Set([`127.0.0.1:${PORTA}`, `localhost:${PORTA}`, ...HOSTS_EXTRAS]);
+const hostPermitido = (h) => {
+  const x = String(h ?? "").toLowerCase();
+  return HOSTS_OK.has(x) || HOSTS_OK.has(x.replace(/:\d+$/, ""));
+};
+
+// Acesso: chave mostrada uma vez + sessões em memória.
+const chave = prepararChave(PASTA_DADOS);
+const sessoes = criarSessoes();
+const NOME_COOKIE = "painel_sessao";
+
+function ipDe(req) {
+  if (CONFIAR_PROXY) {
+    const xff = String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim();
+    if (xff) return xff;
+  }
+  return req.socket.remoteAddress ?? "?";
+}
+const viaHttps = (req) => process.env.PAINEL_COOKIE_SEGURO === "1" || (CONFIAR_PROXY && req.headers["x-forwarded-proto"] === "https");
+
+function sessaoDe(req) {
+  return sessoes.obter(lerCookie(req.headers.cookie, NOME_COOKIE));
+}
+
+function exigirConexao(res) {
+  if (conectado()) return true;
+  responder(res, 409, { erro: "conecte a origem e o destino primeiro" });
+  return false;
+}
 
 const servidor = http.createServer(async (req, res) => {
   try {
-    if (!HOSTS_OK.has(req.headers.host ?? "")) return responder(res, 403, { erro: "host não permitido" });
+    if (!hostPermitido(req.headers.host)) return responder(res, 403, { erro: "host não permitido" });
     const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
 
     if (req.method === "GET" && url.pathname === "/") {
-      const html = fs.readFileSync(path.join(aqui, "pagina.html"), "utf8").replace("__TOKEN__", TOKEN);
-      return responder(res, 200, html, "text/html; charset=utf-8");
+      return responder(res, 200, fs.readFileSync(path.join(aqui, "pagina.html"), "utf8"), "text/html; charset=utf-8");
     }
+    if (req.method === "GET" && url.pathname === "/saude") return responder(res, 200, { ok: true });
 
     if (!url.pathname.startsWith("/api/")) return responder(res, 404, { erro: "não encontrado" });
-    if (req.headers["x-painel-token"] !== TOKEN) return responder(res, 403, { erro: "token inválido" });
+
+    // --- rotas sem sessão: estado do login e o próprio login ---
+    if (req.method === "GET" && url.pathname === "/api/sessao") {
+      const s = sessaoDe(req);
+      return responder(res, 200, s ? { autenticado: true, csrf: s.csrf, conectado: conectado(), perfil: PERFIL } : { autenticado: false });
+    }
+    if (req.method === "POST" && url.pathname === "/api/login") {
+      const ip = ipDe(req);
+      if (sessoes.bloqueado(ip)) return responder(res, 429, { erro: "muitas tentativas erradas; aguarde alguns minutos" });
+      const b = await lerCorpo(req);
+      if (!chaveConfere(chave.registro, b.chave)) {
+        sessoes.registrarFalha(ip);
+        return responder(res, 401, { erro: "chave inválida" });
+      }
+      const s = sessoes.abrir(ip);
+      const cookie = `${NOME_COOKIE}=${s.id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(s.duracaoMs / 1000)}${viaHttps(req) ? "; Secure" : ""}`;
+      return responder(res, 200, { autenticado: true, csrf: s.csrf, conectado: conectado(), perfil: PERFIL }, undefined, { "set-cookie": cookie });
+    }
+
+    // --- tudo o que sobra exige sessão válida + token anti-CSRF da sessão ---
+    const sessao = sessaoDe(req);
+    if (!sessao) return responder(res, 401, { erro: "faça login com a chave de acesso" });
+    if (req.headers["x-painel-token"] !== sessao.csrf) return responder(res, 403, { erro: "token inválido" });
     // O acompanhamento do job (a cada ~1 s) não entra na conta; o resto sim.
     if (url.pathname !== "/api/job" && !dentroDoLimite(janelaReq, LIMITES.requisicoesPorMinuto, 60_000)) {
       return responder(res, 429, { erro: `limite de ${LIMITES.requisicoesPorMinuto} requisições por minuto; aguarde` });
     }
 
+    if (req.method === "POST" && url.pathname === "/api/logout") {
+      sessoes.fechar(lerCookie(req.headers.cookie, NOME_COOKIE));
+      return responder(res, 200, { ok: true }, undefined, { "set-cookie": `${NOME_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/conexao") {
+      return responder(res, 200, { conectado: conectado(), perfil: PERFIL, perfis: listarPerfis(), origem: infoOrigem, destino: infoDestino, schema: conectado() ? SCHEMA_ORIGEM : null });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/conectar") {
+      const b = await lerCorpo(req);
+      try {
+        await conectar({ perfil: String(b.perfil ?? ""), urlOrigem: b.urlOrigem, urlDestino: b.urlDestino, schema: b.schema ? String(b.schema) : "" });
+      } catch (e) {
+        if (e instanceof ErroDeConexao) return responder(res, 400, { erro: e.message, dica: e.dica });
+        throw e;
+      }
+      return responder(res, 200, { conectado: true, perfil: PERFIL, origem: infoOrigem, destino: infoDestino });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/desconectar") {
+      try {
+        await desconectar();
+      } catch (e) {
+        if (e instanceof ErroDeConexao) return responder(res, 409, { erro: e.message });
+        throw e;
+      }
+      return responder(res, 200, { conectado: false });
+    }
+
+    // --- daqui para baixo, só com origem e destino conectados ---
     if (req.method === "GET" && url.pathname === "/api/municipios") {
+      if (!exigirConexao(res)) return;
       // Nunca 500 aqui: a tela precisa conseguir mostrar POR QUE a lista veio vazia.
       let lista = [];
       let erroLista = null;
@@ -1016,11 +1171,13 @@ const servidor = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/api/diagnostico") {
+      if (!exigirConexao(res)) return;
       const [o, d] = await Promise.all([diagnosticoDe(origem, "origem"), diagnosticoDe(destino, "destino")]);
       return responder(res, 200, { origem: o, destino: d });
     }
 
     if (req.method === "GET" && url.pathname === "/api/estado") {
+      if (!exigirConexao(res)) return;
       const tenant = url.searchParams.get("tenant") ?? "";
       if (!PADRAO_MUNICIPIO.test(tenant)) return responder(res, 400, { erro: "município inválido" });
       return responder(res, 200, await estado(tenant));
@@ -1031,6 +1188,7 @@ const servidor = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/copiar") {
+      if (!exigirConexao(res)) return;
       const b = await lerCorpo(req);
       if (!PADRAO_MUNICIPIO.test(String(b.tenant ?? ""))) return responder(res, 400, { erro: "município inválido" });
       const pedidas = Array.isArray(b.tabelas) ? b.tabelas.map(String) : [];
@@ -1066,6 +1224,7 @@ const servidor = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/conferir") {
+      if (!exigirConexao(res)) return;
       const b = await lerCorpo(req);
       if (!PADRAO_MUNICIPIO.test(String(b.tenant ?? ""))) return responder(res, 400, { erro: "município inválido" });
       const pedidas = Array.isArray(b.tabelas) ? b.tabelas.map(String) : [];
@@ -1095,9 +1254,28 @@ const servidor = http.createServer(async (req, res) => {
   }
 });
 
-servidor.listen(PORTA, "127.0.0.1", () => {
-  console.log(`\n[painel] http://127.0.0.1:${PORTA}`);
-  console.log(`[painel] config   : ${path.relative(process.cwd(), CAMINHO_CONFIG) || CAMINHO_CONFIG}`);
-  console.log(`[painel] origem  (somente leitura): ${infoOrigem.host}:${infoOrigem.porta}/${infoOrigem.banco}`);
-  console.log(`[painel] destino (recebe cópia)   : ${infoDestino.host}:${infoDestino.porta}/${infoDestino.banco}\n`);
+// Uso local legado: se o ambiente já traz as URLs e o arquivo de configuração, conecta sozinho ao subir.
+async function conectarDoAmbiente() {
+  if (!process.env.DATABASE_URL || !process.env.ORIGEM_DATABASE_URL || !process.env.PAINEL_CONFIG) return;
+  try {
+    await conectar({ perfil: "local", urlOrigem: process.env.ORIGEM_DATABASE_URL, urlDestino: process.env.DATABASE_URL, schema: process.env.ORIGEM_SCHEMA ?? "public" });
+    console.log(`[painel] conectado pelo ambiente: ${infoOrigem.host}/${infoOrigem.banco} -> ${infoDestino.host}/${infoDestino.banco}`);
+  } catch (e) {
+    console.error(`[painel] não conectei pelo ambiente: ${e.message}. Conecte pela tela.`);
+  }
+}
+
+servidor.listen(PORTA, ESCUTA, async () => {
+  console.log(`\n[painel] http://${ESCUTA === "0.0.0.0" ? "127.0.0.1" : ESCUTA}:${PORTA}  (escutando em ${ESCUTA})`);
+  console.log(`[painel] perfis    : ${listarPerfis().join(", ") || "nenhum em " + PASTA_CONFIGS}`);
+  if (chave.novaChave) {
+    console.log("\n[painel] ============================================================");
+    console.log("[painel]  CHAVE DE ACESSO (aparece SOMENTE agora; guarde-a):");
+    console.log(`[painel]  ${chave.novaChave}`);
+    console.log("[painel]  Só o hash fica gravado. Para trocar: apague chave.json do volume e reinicie.");
+    console.log("[painel] ============================================================\n");
+  } else {
+    console.log(`[painel] chave de acesso já existe (${path.relative(process.cwd(), chave.arquivo) || chave.arquivo}); ela não é mostrada de novo.`);
+  }
+  await conectarDoAmbiente();
 });

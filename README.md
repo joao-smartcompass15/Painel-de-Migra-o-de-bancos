@@ -1,12 +1,37 @@
 # Painel de migração de dados
 
-Ferramenta **local** do dono para copiar dados de um banco Postgres (origem) para outro
+Ferramenta do dono para copiar dados de um banco Postgres (origem) para outro
 (destino), por recorte (município, cliente, empresa...) e por tabela, com controle total do
-que vai e quando. Não sobe para o Dokploy e não entra na imagem Docker.
+que vai e quando. Roda local ou numa VPS (Dokploy), com **login por chave secreta** e
+**origem/destino informados na própria tela**. Veja "Rodar no servidor" abaixo.
 
 **É uma ferramenta só, para todos os serviços.** O código mora aqui; o que muda de um serviço para outro é o
 `painel.config.mjs`, que fica **na pasta de cada serviço** (tabelas, recorte, tradução de nomes). O `.env` também
 fica no serviço. Serviço novo = um arquivo de configuração novo, nenhuma linha de código aqui.
+
+## Rodar no servidor (VPS / Dokploy)
+
+O `Dockerfile` desta pasta gera a imagem (multi-stage, usuário não-root). O painel escuta em `0.0.0.0:4871` e
+**deve ficar atrás do domínio no Dokploy (e do Kong)**: ele mesmo exige login e limita tentativas, mas não substitui TLS nem o gateway.
+
+| Variável | Para quê |
+|---|---|
+| `PAINEL_HOSTS` | **Obrigatória.** Domínio(s) aceitos no cabeçalho Host (ex.: `migracao.exemplo.com.br`) |
+| `PAINEL_DADOS` | Pasta persistente (padrão `/data`). **Monte um volume nela**: guarda o hash da chave |
+| `PAINEL_CONFIAR_PROXY` | `1` na imagem (usa IP/protocolo repassados pelo proxy; cookie `Secure` em HTTPS) |
+| `PAINEL_MAX_*`, `PAINEL_TIMEOUT_*` | Os mesmos freios descritos acima |
+
+**Chave de acesso.** Na primeira execução o painel gera uma chave (`pmk_…`) e a imprime **uma única vez** no log de
+inicialização (Dokploy → Logs). Só o hash (scrypt) fica no volume; a chave não é gravada. Sem o volume, cada novo deploy
+gera outra chave. Perdeu a chave? Apague `chave.json` do volume e reinicie. Erros de login são limitados (5 por IP / 15 min).
+
+**Perfis.** Cada serviço é um arquivo `configs/<nome>.config.mjs` (mesmo formato descrito em "Ligar um serviço novo").
+Na tela você escolhe o perfil e cola as URLs de **origem** e **destino**. Elas ficam só na memória do processo (nunca em
+disco, log ou resposta da API); reiniciar o painel desconecta. Serviço novo = um arquivo em `configs/` e um novo deploy.
+O perfil `cda` é cópia autônoma de `servico-CDA/painel.config.mjs`; se o esquema do serviço mudar, atualize também
+`configs/cda.mapeamento.mjs`.
+
+Origem e destino precisam ser alcançáveis **do container**: nome interno do Dokploy só resolve se o painel estiver na mesma rede.
 
 ## Regras que valem para qualquer configuração
 
@@ -17,7 +42,7 @@ fica no serviço. Serviço novo = um arquivo de configuração novo, nenhuma lin
   repetir é seguro. A cópia só vê o que falta; **valor alterado numa linha já copiada não é
   corrigido pela cópia** (use "Conferir conteúdo" para detectar).
 - O navegador só recebe contagens e nomes de tabela. Nenhuma linha passa pelo painel.
-- Escuta só em `127.0.0.1`, confere o Host e exige um token novo a cada execução.
+- Exige login (chave) e sessão com expiração de 8 h; confere o Host (anti DNS rebinding) e um token anti-CSRF por sessão em toda chamada `/api`. Local, escuta só em `127.0.0.1`.
 - Freios: orçamento de linhas por sessão, requisições por minuto e cópias por hora
   (variáveis `PAINEL_MAX_*` abaixo). O limite de linhas por tabela, na tela, é opcional (vazio =
   copia até terminar). Reiniciar o painel zera o orçamento, e só quem tem acesso ao `.env` libera mais.
