@@ -27,7 +27,7 @@ gera outra chave. Perdeu a chave? Apague `chave.json` do volume e reinicie. Erro
 
 **Perfis.** Cada serviço é um arquivo `configs/<nome>.config.mjs` (mesmo formato descrito em "Ligar um serviço novo").
 Na tela você escolhe o perfil e cola as URLs de **origem** e **destino**. Elas ficam só na memória do processo (nunca em
-disco, log ou resposta da API); reiniciar o painel desconecta. Serviço novo = um arquivo em `configs/` e um novo deploy.
+disco, log ou resposta da API); reiniciar o painel desconecta. Serviço novo: pela tela (**Gerenciar perfis**, JSON validado, salvo em `/data/perfis/`, sem novo deploy) ou como arquivo em `configs/` (embutido na imagem). Perfil da tela é só configuração: não executa código, e não pode usar `migrations.pasta`.
 O perfil `cda` é cópia autônoma de `servico-CDA/painel.config.mjs`; se o esquema do serviço mudar, atualize também
 `configs/cda.mapeamento.mjs`.
 
