@@ -52,12 +52,6 @@ const lerPid = () => {
 };
 const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function token() {
-  const r = await fetch(`${BASE}/`, { signal: AbortSignal.timeout(3000) });
-  const m = (await r.text()).match(/const TOKEN = "([0-9a-f]{32,})"/);
-  // O token vai no HTML da própria página; descobre o valor sem imprimi-lo.
-  return m?.[1] ?? null;
-}
 async function noAr() {
   try {
     await fetch(`${BASE}/`, { signal: AbortSignal.timeout(1500) });
@@ -66,13 +60,6 @@ async function noAr() {
     return false;
   }
 }
-async function jobAtual() {
-  const t = await token();
-  if (!t) return { erro: "não consegui obter o token do painel" };
-  const r = await fetch(`${BASE}/api/job`, { headers: { "x-painel-token": t }, signal: AbortSignal.timeout(5000) });
-  return r.json();
-}
-
 async function iniciar() {
   if (!fs.existsSync(SERVIDOR)) return console.log(`Não achei ${SERVIDOR}. O plugin precisa ficar dentro do repositório painel-migracao (plugin/).`), 1;
   if (!fs.existsSync(path.join(RAIZ, ".env"))) return console.log(`Falta o .env em ${RAIZ} (DATABASE_URL e ORIGEM_DATABASE_URL). Rode na pasta do serviço.`), 1;
@@ -106,15 +93,8 @@ async function status() {
     return 0;
   }
   console.log(`Painel no ar em ${BASE}${pid ? ` (pid ${pid})` : ""}.`);
-  const { job, erro } = await jobAtual();
-  if (erro) return console.log(erro), 1;
-  if (!job) return console.log("Nenhuma cópia nesta sessão do painel."), 0;
-  console.log(`Job ${job.modo ?? "copiar"} · município ${job.tenant} · ${job.status} · início ${job.inicio}${job.fim ? ` · fim ${job.fim}` : ""}`);
-  const f = (n) => Number(n ?? 0).toLocaleString("pt-BR");
-  for (const t of job.tabelas ?? []) {
-    const extra = [t.atualizadas ? `${f(t.atualizadas)} atualizadas` : "", t.erro ? `ERRO: ${t.erro}` : "", t.detalhe ?? ""].filter(Boolean).join(" · ");
-    console.log(`  ${t.nome.padEnd(28)} ${String(t.status).padEnd(12)} lidas ${f(t.lidas)}/${f(t.total)} · inseridas ${f(t.inseridas)}${extra ? ` · ${extra}` : ""}`);
-  }
+  // O andamento da cópia agora exige login (chave de acesso): acompanhe na tela do painel.
+  console.log("O andamento da cópia exige login: abra o painel no navegador. A chave de acesso aparece uma única vez no log (.painel/painel.log) na primeira execução.");
   return 0;
 }
 

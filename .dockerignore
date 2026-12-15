@@ -1,0 +1,12 @@
+node_modules
+.git
+.gitignore
+.env
+.env.*
+.painel
+plugin
+*.log
+*.md
+test
+Dockerfile
+.dockerignore

@@ -148,6 +148,34 @@
   <h1><b id="tituloA" style="font-weight:inherit">Migração</b> <span data-t="{origem} → {destino}">origem → destino</span></h1>
   <p class="sub" data-t="Copia, por {municipio} e tabela, as linhas de {origem} para {destino}. Repetir é seguro: o que já existe é ignorado, e nada é alterado nem apagado.">Copia as linhas da origem para o destino.</p>
 
+  <div class="card" id="cardLogin" style="display:none">
+    <h2>Acesso</h2>
+    <form class="barra" id="formLogin" autocomplete="off">
+      <input id="chave" type="password" autocomplete="off" placeholder="chave de acesso (pmk_…)" style="width:380px" required>
+      <button id="entrar" class="pri" type="submit">Entrar</button>
+      <span id="msgLogin" class="mut"></span>
+    </form>
+    <p class="nota">A chave aparece <b>uma única vez</b>, no log de inicialização do painel (Dokploy → Logs), na primeira execução. Só o hash fica gravado; se perdeu a chave, apague <code>chave.json</code> do volume de dados e reinicie para gerar outra.</p>
+  </div>
+
+  <div class="card" id="cardConexao" style="display:none">
+    <div class="cab"><h2 style="margin:0">Conexão</h2><button id="btnSair" title="Encerra a sessão deste navegador">Sair</button></div>
+    <div id="resumoConexao" style="display:none">
+      <div class="barra"><span id="resumoTxt" class="ok"></span><button id="btnTrocar">Trocar conexões</button><button id="btnDesconectar" class="perigo">Desconectar</button></div>
+    </div>
+    <form id="formConexao" autocomplete="off">
+      <div class="barra">
+        <label>Serviço (perfil) <select id="perfil" style="min-width:200px" required></select></label>
+        <label>Schema da origem <input id="schemaOrigem" placeholder="public" style="width:140px"></label>
+      </div>
+      <div class="barra" style="margin-top:10px"><label style="flex:1">Origem (somente leitura) <input id="urlOrigem" type="password" autocomplete="off" placeholder="postgresql://usuario:senha@host:5432/banco" style="flex:1;width:auto" required></label></div>
+      <div class="barra" style="margin-top:10px"><label style="flex:1">Destino (recebe a cópia) <input id="urlDestino" type="password" autocomplete="off" placeholder="postgresql://usuario:senha@host:5432/banco" style="flex:1;width:auto" required></label></div>
+      <div class="barra" style="margin-top:12px"><button id="btnConectar" class="pri" type="submit">Conectar</button><span id="msgConexao" class="mut"></span></div>
+      <p class="nota">As URLs ficam só na memória do painel enquanto ele estiver ligado: não vão para disco, log nem para esta tela (aqui só aparecem host, porta e banco). Reiniciar o painel desconecta. Use um usuário da <b>origem</b> só com leitura.</p>
+    </form>
+  </div>
+
+  <div id="app" style="display:none">
   <div class="card">
     <div class="fluxo">
       <div class="no"><b data-t="Origem · {origem}">Origem</b><code id="origem">…</code><span class="tg">somente leitura</span></div>
@@ -222,10 +250,11 @@
       <tbody id="semdestino"></tbody>
     </table>
   </div>
+  </div>
 </main>
 
 <script>
-const TOKEN = "__TOKEN__";
+let TOKEN = null; // token anti-CSRF da sessão (vem do login; fica só na memória da página)
 const NL = String.fromCharCode(10);
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => (n ?? 0).toLocaleString("pt-BR");
@@ -247,12 +276,13 @@ async function api(caminho, opcoes = {}) {
   const corte = setTimeout(() => ctl.abort(), 150000);
   let r;
   try {
-    r = await fetch(caminho, { ...opcoes, signal: ctl.signal, headers: { "x-painel-token": TOKEN, "content-type": "application/json" } });
+    r = await fetch(caminho, { ...opcoes, signal: ctl.signal, headers: { ...(TOKEN ? { "x-painel-token": TOKEN } : {}), "content-type": "application/json" } });
   } catch (e) {
     throw new Error(e.name === "AbortError" ? "o painel não respondeu em 150s (veja o Diagnóstico e o terminal)" : "sem resposta do painel: " + e.message);
   } finally { clearTimeout(corte); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.erro || "falhou (" + r.status + ")");
+  if (r.status === 401 && caminho !== "/api/login") { TOKEN = null; mostrarLogin(); }
+  if (!r.ok) { const e = new Error(j.erro || "falhou (" + r.status + ")"); e.dica = j.dica; throw e; }
   return j;
 }
 function el(tag, texto, cls) { const e = document.createElement(tag); if (texto != null) e.textContent = texto; if (cls) e.className = cls; return e; }
@@ -729,7 +759,72 @@ $("todas").onchange = () => {
   }
   desenhar();
 };
-iniciar().then(retomar);
+
+// ---------------- acesso e conexão ----------------
+function mostrarLogin() {
+  $("cardLogin").style.display = ""; $("cardConexao").style.display = "none"; $("app").style.display = "none";
+  clearInterval(tempo); clearInterval(tempoConf); $("chave").focus();
+}
+function resumir(c) {
+  $("resumoTxt").textContent = "Conectado · perfil " + c.perfil + " · origem " + c.origem.host + ":" + c.origem.porta + "/" + c.origem.banco + " → destino " + c.destino.host + ":" + c.destino.porta + "/" + c.destino.banco;
+}
+function mostrarConexao(c) {
+  $("cardLogin").style.display = "none"; $("cardConexao").style.display = "";
+  const sel = $("perfil"); sel.replaceChildren();
+  for (const p of c.perfis || []) { const o = el("option", p); o.value = p; sel.append(o); }
+  if (c.perfil) sel.value = c.perfil;
+  const on = !!c.conectado;
+  $("formConexao").style.display = on ? "none" : ""; $("resumoConexao").style.display = on ? "" : "none";
+  if (on) resumir(c);
+  else { $("app").style.display = "none"; if (!(c.perfis || []).length) $("msgConexao").textContent = "Nenhum perfil de serviço instalado no painel (pasta configs)."; }
+}
+function limparEstado() {
+  estado = null; job = null; conf = null; selecionadas.clear(); anteriores.clear(); linhasDom.clear();
+  $("linhas").replaceChildren(); $("linhas").dataset.nomes = ""; $("semdestino").replaceChildren(); $("semdestino").dataset.k = "";
+  $("municipio").replaceChildren(); const o = el("option", "Escolha…"); o.value = ""; $("municipio").append(o);
+  $("tenantManual").value = ""; $("cardConf").style.display = "none"; $("cardDiag").style.display = "none"; avisar(""); msg("");
+}
+async function entrarNoApp() {
+  limparEstado(); $("app").style.display = "";
+  await iniciar(); await retomar();
+}
+async function boot() {
+  try {
+    const s = await api("/api/sessao");
+    if (!s.autenticado) return mostrarLogin();
+    TOKEN = s.csrf;
+    const c = await api("/api/conexao"); mostrarConexao(c);
+    if (c.conectado) await entrarNoApp();
+  } catch (e) { $("msgLogin").textContent = e.message; $("cardLogin").style.display = ""; }
+}
+$("formLogin").onsubmit = async (ev) => {
+  ev.preventDefault();
+  $("msgLogin").textContent = "entrando…"; $("msgLogin").className = "mut";
+  try {
+    const s = await api("/api/login", { method: "POST", body: JSON.stringify({ chave: $("chave").value }) });
+    $("chave").value = ""; TOKEN = s.csrf; $("msgLogin").textContent = "";
+    const c = await api("/api/conexao"); mostrarConexao(c);
+    if (c.conectado) await entrarNoApp();
+  } catch (e) { $("msgLogin").textContent = e.message; $("msgLogin").className = "er"; }
+};
+$("formConexao").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const m = $("msgConexao"); m.textContent = "testando os dois bancos…"; m.className = "mut"; $("btnConectar").disabled = true;
+  try {
+    await api("/api/conectar", { method: "POST", body: JSON.stringify({ perfil: $("perfil").value, urlOrigem: $("urlOrigem").value, urlDestino: $("urlDestino").value, schema: $("schemaOrigem").value.trim() }) });
+    $("urlOrigem").value = ""; $("urlDestino").value = ""; m.textContent = "";
+    mostrarConexao(await api("/api/conexao")); await entrarNoApp();
+  } catch (e) { m.textContent = e.message + (e.dica ? " (" + e.dica + ")" : ""); m.className = "er"; }
+  finally { $("btnConectar").disabled = false; }
+};
+$("btnTrocar").onclick = () => { $("formConexao").style.display = ""; $("resumoConexao").style.display = "none"; };
+$("btnDesconectar").onclick = async () => {
+  if (!confirm("Desconectar da origem e do destino? O painel esquece as credenciais.")) return;
+  try { await api("/api/desconectar", { method: "POST", body: "{}" }); limparEstado(); $("app").style.display = "none"; mostrarConexao(await api("/api/conexao")); }
+  catch (e) { alert(e.message); }
+};
+$("btnSair").onclick = async () => { try { await api("/api/logout", { method: "POST", body: "{}" }); } catch (e) { /* já saiu */ } TOKEN = null; limparEstado(); mostrarLogin(); };
+boot();
 </script>
 </body>
 </html>
