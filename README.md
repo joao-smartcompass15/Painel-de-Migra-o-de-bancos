@@ -31,6 +31,10 @@ disco, log ou resposta da API); reiniciar o painel desconecta. Serviço novo = u
 O perfil `cda` é cópia autônoma de `servico-CDA/painel.config.mjs`; se o esquema do serviço mudar, atualize também
 `configs/cda.mapeamento.mjs`.
 
+**Histórico e auditoria.** Cada login (e login recusado, com o IP), conexão, cópia, sincronização e conferência vira uma linha em
+`historico.jsonl` (no volume de dados), visível no card "Histórico e auditoria". Só quem, quando, perfil, hosts/bancos e
+contagens: nunca URL, usuário, senha nem valores de linhas. Durante a cópia a tela mostra linhas/s e o tempo restante estimado.
+
 Origem e destino precisam ser alcançáveis **do container**: nome interno do Dokploy só resolve se o painel estiver na mesma rede.
 
 ## Regras que valem para qualquer configuração

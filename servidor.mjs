@@ -81,6 +81,31 @@ function dentroDoLimite(janela, max, msJanela) {
 }
 
 // ---------------------------------------------------------------------------
+// Histórico e auditoria: uma linha JSON por evento em PAINEL_DADOS/historico.jsonl.
+// Guarda só quem/quando/o quê e contagens (hosts e nomes de banco, nunca URL, usuário, senha nem valores de linhas).
+// ---------------------------------------------------------------------------
+const ARQ_HISTORICO = path.join(PASTA_DADOS, "historico.jsonl");
+function registrar(tipo, dados = {}) {
+  try {
+    fs.mkdirSync(PASTA_DADOS, { recursive: true });
+    fs.appendFileSync(ARQ_HISTORICO, JSON.stringify({ em: new Date().toISOString(), tipo, ...dados }) + "\n", { mode: 0o600 });
+  } catch {
+    /* histórico é conveniência: falha de disco não derruba o painel */
+  }
+}
+function lerHistorico(max = 100) {
+  try {
+    const linhas = fs.readFileSync(ARQ_HISTORICO, "utf8").split("\n").filter(Boolean).slice(-max);
+    return linhas.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean).reverse();
+  } catch {
+    return [];
+  }
+}
+const resumoDoJob = (j) => ({ id: j.id, modo: j.modo ?? "copiar", tenant: j.tenant, status: j.status, inicio: j.inicio, fim: j.fim,
+  origem: infoOrigem, destino: infoDestino, perfil: PERFIL,
+  tabelas: j.tabelas.map((t) => ({ nome: t.nome, status: t.status, inseridas: t.inseridas, atualizadas: t.atualizadas ?? 0, jaExistiam: t.jaExistiam, erro: t.erro })) });
+
+// ---------------------------------------------------------------------------
 // Perfil (configuração do serviço) e conexões: trocados em tempo de execução pela tela
 // ---------------------------------------------------------------------------
 let PERFIL = null; // nome do perfil ativo
@@ -626,6 +651,8 @@ async function copiarTabela(j, item) {
       item.detalhe = "retomada do último id copiado (" + jaTem + " já estavam no destino)";
     }
   }
+  item.iniciouEm = Date.now();
+  item.baseLidas = item.lidas;
   for (;;) {
     if (j.cancelar) throw new Cancelado();
     // Nunca passa do limite pedido (se houver) nem do orçamento de linhas da sessão.
@@ -730,6 +757,8 @@ async function sincronizarTabela(j, item) {
   });
 
   let ultimo = null;
+  item.iniciouEm = Date.now();
+  item.baseLidas = 0;
   for (;;) {
     if (j.cancelar) throw new Cancelado();
     if (LIMITES.totalSessao - gastoDaSessao <= 0) {
@@ -1049,6 +1078,19 @@ function lerCorpo(req) {
   });
 }
 
+/** Acrescenta velocidade (linhas/s) e tempo restante estimado às tabelas em andamento. */
+function jobComRitmo(j) {
+  if (!j) return j;
+  return { ...j, tabelas: j.tabelas.map((t) => {
+    if (!t.iniciouEm || (t.status !== "copiando" && t.status !== "sincronizando")) return t;
+    const seg = (Date.now() - t.iniciouEm) / 1000;
+    const feitas = t.lidas - (t.baseLidas ?? 0);
+    const lps = seg >= 2 && feitas > 0 ? feitas / seg : null;
+    const falta = t.total ? Math.max(0, t.total - t.lidas) : null;
+    return { ...t, linhasPorSegundo: lps ? Math.round(lps) : null, etaSegundos: lps && falta != null ? Math.round(falta / lps) : null };
+  }) };
+}
+
 function limitesAtuais() {
   return {
     sessaoRestante: Math.max(0, LIMITES.totalSessao - gastoDaSessao),
@@ -1110,9 +1152,11 @@ const servidor = http.createServer(async (req, res) => {
       const b = await lerCorpo(req);
       if (!chaveConfere(chave.registro, b.chave)) {
         sessoes.registrarFalha(ip);
+        registrar("login_falhou", { ip });
         return responder(res, 401, { erro: "chave inválida" });
       }
       const s = sessoes.abrir(ip);
+      registrar("login", { ip });
       const cookie = `${NOME_COOKIE}=${s.id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(s.duracaoMs / 1000)}${viaHttps(req) ? "; Secure" : ""}`;
       return responder(res, 200, { autenticado: true, csrf: s.csrf, conectado: conectado(), perfil: PERFIL }, undefined, { "set-cookie": cookie });
     }
@@ -1131,6 +1175,8 @@ const servidor = http.createServer(async (req, res) => {
       return responder(res, 200, { ok: true }, undefined, { "set-cookie": `${NOME_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
     }
 
+    if (req.method === "GET" && url.pathname === "/api/historico") return responder(res, 200, { eventos: lerHistorico(100) });
+
     if (req.method === "GET" && url.pathname === "/api/conexao") {
       return responder(res, 200, { conectado: conectado(), perfil: PERFIL, perfis: listarPerfis(), origem: infoOrigem, destino: infoDestino, schema: conectado() ? SCHEMA_ORIGEM : null });
     }
@@ -1143,6 +1189,7 @@ const servidor = http.createServer(async (req, res) => {
         if (e instanceof ErroDeConexao) return responder(res, 400, { erro: e.message, dica: e.dica });
         throw e;
       }
+      registrar("conectou", { perfil: PERFIL, origem: infoOrigem, destino: infoDestino });
       return responder(res, 200, { conectado: true, perfil: PERFIL, origem: infoOrigem, destino: infoDestino });
     }
 
@@ -1153,6 +1200,7 @@ const servidor = http.createServer(async (req, res) => {
         if (e instanceof ErroDeConexao) return responder(res, 409, { erro: e.message });
         throw e;
       }
+      registrar("desconectou");
       return responder(res, 200, { conectado: false });
     }
 
@@ -1184,7 +1232,7 @@ const servidor = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/api/job") {
-      return responder(res, 200, { job, limites: limitesAtuais() });
+      return responder(res, 200, { job: jobComRitmo(job), limites: limitesAtuais() });
     }
 
     if (req.method === "POST" && url.pathname === "/api/copiar") {
@@ -1215,8 +1263,10 @@ const servidor = http.createServer(async (req, res) => {
         return responder(res, 400, { erro: "sincronizar relê a tabela inteira; não aceita limite de linhas" });
       }
       job = novoJob(b.tenant, ordenadas, limite, !sincronizar && b.retomar === true, sincronizar ? "sincronizar" : "copiar");
-      void rodarJob(job);
-      return responder(res, 202, { job });
+      registrar("copia_iniciada", { modo: job.modo, tenant: job.tenant, tabelas: ordenadas, limite, perfil: PERFIL, origem: infoOrigem, destino: infoDestino });
+      const jobDaVez = job;
+      void rodarJob(jobDaVez).then(() => registrar("copia_finalizada", resumoDoJob(jobDaVez)));
+      return responder(res, 202, { job: jobComRitmo(job) });
     }
 
     if (req.method === "GET" && url.pathname === "/api/conferencia") {
@@ -1234,7 +1284,10 @@ const servidor = http.createServer(async (req, res) => {
       if (job?.status === "rodando") return responder(res, 409, { erro: "há uma cópia rodando; aguarde terminar" });
       if (conf?.status === "rodando") return responder(res, 409, { erro: "já há uma conferência rodando" });
       conf = novaConferencia(b.tenant, TABELAS.map((t) => t.nome).filter((n) => pedidas.includes(n)));
-      void rodarConferencia(conf);
+      const confDaVez = conf;
+      registrar("conferencia_iniciada", { tenant: confDaVez.tenant, tabelas: confDaVez.tabelas.map((t) => t.nome), origem: infoOrigem, destino: infoDestino });
+      void rodarConferencia(confDaVez).then(() => registrar("conferencia_finalizada", { id: confDaVez.id, tenant: confDaVez.tenant, status: confDaVez.status,
+        tabelas: confDaVez.tabelas.map((t) => ({ nome: t.nome, status: t.status, faltando: t.faltando, diferentes: t.diferentes, sobrando: t.sobrando })) }));
       return responder(res, 202, { conferencia: conf });
     }
 
