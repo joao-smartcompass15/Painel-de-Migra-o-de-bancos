@@ -29,7 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { carregarConfiguracao, ConfiguracaoInvalida } from "./configuracao.mjs";
+import { carregarConfiguracao, validarConfiguracao, ConfiguracaoInvalida } from "./configuracao.mjs";
 import { prepararChave, chaveConfere, criarSessoes, lerCookie, validarUrlPostgres } from "./autenticacao.mjs";
 
 const aqui = path.dirname(fileURLToPath(import.meta.url));
@@ -147,6 +147,11 @@ function aplicarConfig(cfg) {
 
 /** Uso local legado: PAINEL_CONFIG aponta para um arquivo fora da pasta de perfis; ele aparece como o perfil "local". */
 const CONFIG_LOCAL = process.env.PAINEL_CONFIG ? path.resolve(process.cwd(), process.env.PAINEL_CONFIG) : null;
+/** Perfis cadastrados pela tela: JSON validado (nunca código) no volume de dados. */
+const PASTA_PERFIS = path.join(PASTA_DADOS, "perfis");
+const NOME_PERFIL = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const arquivoJson = (p) => path.join(PASTA_PERFIS, `${p}.json`);
+const perfisJson = () => (fs.existsSync(PASTA_PERFIS) ? fs.readdirSync(PASTA_PERFIS).map((f) => /^([a-z0-9][a-z0-9_-]{0,39})\.json$/.exec(f)?.[1]).filter(Boolean) : []);
 const caminhoDoPerfil = (p) => (p === "local" && CONFIG_LOCAL ? CONFIG_LOCAL : path.join(PASTA_CONFIGS, `${p}.config.mjs`));
 
 /** Perfis disponíveis: arquivos `<nome>.config.mjs` na pasta de perfis. O nome só tem letras minúsculas, dígitos, - e _. */
@@ -155,6 +160,7 @@ function listarPerfis() {
     ? fs.readdirSync(PASTA_CONFIGS).map((f) => /^([a-z0-9][a-z0-9_-]*)\.config\.mjs$/.exec(f)?.[1]).filter(Boolean)
     : [];
   if (CONFIG_LOCAL && fs.existsSync(CONFIG_LOCAL)) nomes.push("local");
+  for (const n of perfisJson()) if (!nomes.includes(n)) nomes.push(n);
   return nomes.sort();
 }
 
@@ -205,8 +211,10 @@ async function conectar({ perfil, urlOrigem, urlDestino, schema }) {
   }
   let cfg;
   try {
-    cfg = await carregarConfiguracao(caminhoDoPerfil(perfil));
+    const ehEmbutido = fs.existsSync(caminhoDoPerfil(perfil));
+    cfg = ehEmbutido ? await carregarConfiguracao(caminhoDoPerfil(perfil)) : validarConfiguracao(JSON.parse(fs.readFileSync(arquivoJson(perfil), "utf8")), PASTA_PERFIS);
   } catch (e) {
+    if (e instanceof SyntaxError) throw new ErroDeConexao("perfil inválido: JSON quebrado");
     if (e instanceof ConfiguracaoInvalida) throw new ErroDeConexao("perfil inválido: " + e.message);
     throw e;
   }
@@ -234,6 +242,31 @@ async function conectar({ perfil, urlOrigem, urlDestino, schema }) {
   infoOrigem = vo.info;
   infoDestino = vd.info;
   await Promise.allSettled(antigos.filter(Boolean).map((p) => p.end()));
+}
+
+/** Valida e grava um perfil cadastrado pela tela. Nome de perfil embutido (arquivo .mjs) não pode ser sobrescrito. */
+function salvarPerfil(nome, config) {
+  if (!NOME_PERFIL.test(nome)) throw new ErroDeConexao("nome do perfil: use letras minúsculas, dígitos, - e _ (até 40, começando por letra ou dígito)");
+  if (fs.existsSync(caminhoDoPerfil(nome))) throw new ErroDeConexao("já existe um perfil embutido com esse nome; escolha outro");
+  if (config === null || typeof config !== "object" || Array.isArray(config)) throw new ErroDeConexao("a configuração precisa ser um objeto JSON");
+  if (config.migrations && config.migrations.pasta != null) throw new ErroDeConexao("perfil cadastrado pela tela não usa migrations.pasta (deixe null ou omita)");
+  try {
+    validarConfiguracao(config, PASTA_PERFIS);
+  } catch (e) {
+    if (e instanceof ConfiguracaoInvalida) throw new ErroDeConexao("configuração inválida: " + e.message);
+    throw e;
+  }
+  fs.mkdirSync(PASTA_PERFIS, { recursive: true });
+  fs.writeFileSync(arquivoJson(nome), JSON.stringify(config, null, 2), { mode: 0o600 });
+}
+function lerPerfil(nome) {
+  if (!NOME_PERFIL.test(nome) || fs.existsSync(caminhoDoPerfil(nome)) || !perfisJson().includes(nome)) return null;
+  return JSON.parse(fs.readFileSync(arquivoJson(nome), "utf8"));
+}
+function removerPerfil(nome) {
+  if (!NOME_PERFIL.test(nome) || !perfisJson().includes(nome)) throw new ErroDeConexao("perfil não encontrado (só os cadastrados pela tela podem ser removidos)");
+  if (conectado() && PERFIL === nome) throw new ErroDeConexao("este perfil está em uso; desconecte antes de remover");
+  fs.rmSync(arquivoJson(nome));
 }
 
 async function desconectar() {
@@ -1058,12 +1091,12 @@ function responder(res, status, corpo, tipo = "application/json; charset=utf-8",
   res.end(typeof corpo === "string" ? corpo : JSON.stringify(corpo));
 }
 
-function lerCorpo(req) {
+function lerCorpo(req, max = 10_000) {
   return new Promise((ok, erro) => {
     let buf = "";
     req.on("data", (d) => {
       buf += d;
-      if (buf.length > 10_000) {
+      if (buf.length > max) {
         erro(new Error("grande"));
         req.destroy();
       }
@@ -1173,6 +1206,34 @@ const servidor = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/logout") {
       sessoes.fechar(lerCookie(req.headers.cookie, NOME_COOKIE));
       return responder(res, 200, { ok: true }, undefined, { "set-cookie": `${NOME_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/perfil") {
+      const nome = url.searchParams.get("nome") ?? "";
+      const cfg = lerPerfil(nome);
+      return cfg ? responder(res, 200, { nome, config: cfg }) : responder(res, 404, { erro: "perfil embutido ou inexistente (só os cadastrados pela tela podem ser editados)" });
+    }
+    if (req.method === "POST" && url.pathname === "/api/perfis") {
+      const b = await lerCorpo(req, 200_000);
+      try {
+        salvarPerfil(String(b.nome ?? ""), b.config);
+      } catch (e) {
+        if (e instanceof ErroDeConexao) return responder(res, 400, { erro: e.message });
+        throw e;
+      }
+      registrar("perfil_salvo", { perfil: String(b.nome) });
+      return responder(res, 200, { perfis: listarPerfis() });
+    }
+    if (req.method === "POST" && url.pathname === "/api/perfis/remover") {
+      const b = await lerCorpo(req);
+      try {
+        removerPerfil(String(b.nome ?? ""));
+      } catch (e) {
+        if (e instanceof ErroDeConexao) return responder(res, 400, { erro: e.message });
+        throw e;
+      }
+      registrar("perfil_removido", { perfil: String(b.nome) });
+      return responder(res, 200, { perfis: listarPerfis() });
     }
 
     if (req.method === "GET" && url.pathname === "/api/historico") return responder(res, 200, { eventos: lerHistorico(100) });
