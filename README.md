@@ -21,7 +21,10 @@ O `Dockerfile` desta pasta gera a imagem (multi-stage, usuário não-root). O pa
 | `PAINEL_CONFIAR_PROXY` | `1` na imagem (usa IP/protocolo repassados pelo proxy; cookie `Secure` em HTTPS) |
 | `PAINEL_MAX_*`, `PAINEL_TIMEOUT_*` | Os mesmos freios descritos acima |
 
-**Chave de acesso.** Na primeira execução o painel gera uma chave (`pmk_…`) e a imprime **uma única vez** no log de
+**Chave de acesso, jeito simples:** defina a variável `PAINEL_CHAVE` no Dokploy (16 a 200 caracteres, a que você quiser). Ela vale no lugar da gerada,
+não depende de volume e não aparece em log. Trocar = mudar a variável e reiniciar.
+
+**Chave gerada (sem `PAINEL_CHAVE`).** Na primeira execução o painel gera uma chave (`pmk_…`) e a imprime **uma única vez** no log de
 inicialização (Dokploy → Logs). Só o hash (scrypt) fica no volume; a chave não é gravada. Sem o volume, cada novo deploy
 gera outra chave. Perdeu a chave? Apague `chave.json` do volume e reinicie. Erros de login são limitados (5 por IP / 15 min).
 

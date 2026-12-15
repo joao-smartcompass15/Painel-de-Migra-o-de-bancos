@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { prepararChave, chaveConfere, criarSessoes, lerCookie, validarUrlPostgres } from "../autenticacao.mjs";
+import { registroDaChaveFixa, prepararChave, chaveConfere, criarSessoes, lerCookie, validarUrlPostgres } from "../autenticacao.mjs";
 
 const pasta = () => fs.mkdtempSync(path.join(os.tmpdir(), "painel-test-"));
 
@@ -50,4 +50,11 @@ test("validarUrlPostgres aceita só postgres e nunca devolve a senha", () => {
   assert.deepEqual(ok.info, { host: "db.interno", porta: "5433", banco: "meu" });
   assert.ok(!JSON.stringify(ok.info).includes("segredo"));
   for (const ruim of ["http://x/y", "postgresql://host", "postgresql:///banco", "lixo", "", null]) assert.ok(!validarUrlPostgres(ruim).ok, String(ruim));
+});
+
+test("chave fixa por variável: confere, e recusa chave curta", () => {
+  const r = registroDaChaveFixa("minha-chave-bem-longa-123");
+  assert.ok(chaveConfere(r, "minha-chave-bem-longa-123"));
+  assert.ok(!chaveConfere(r, "minha-chave-bem-longa-124"));
+  assert.throws(() => registroDaChaveFixa("curta"));
 });
